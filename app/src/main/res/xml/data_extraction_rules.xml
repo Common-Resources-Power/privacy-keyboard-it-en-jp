@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The encrypted clipboard vault never leaves the device: excluded from
+     cloud backup and device-to-device transfer. allowBackup is also false. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="file" path="clipboard-vault.bin" />
+        <exclude domain="file" path="clipboard-vault.bin.tmp" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="file" path="clipboard-vault.bin" />
+        <exclude domain="file" path="clipboard-vault.bin.tmp" />
+    </device-transfer>
+</data-extraction-rules>
