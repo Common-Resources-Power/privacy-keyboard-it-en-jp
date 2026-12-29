@@ -1,7 +1,26 @@
 # Privacy Keyboard
 
+**Produced by Common Resources & Power.**
+
 Keyboard Android privacy-first (`InputMethodService`), installabile e
 selezionabile nelle impostazioni di sistema.
+
+## Licenza / License
+
+Privacy Keyboard è utilizzabile, modificabile e redistribuibile solo per
+scopi **non commerciali** ai sensi della
+[PolyForm Noncommercial License 1.0.0](LICENSE). Ogni copia, redistribuzione,
+versione modificata o lavoro derivato deve conservare `LICENSE` e `NOTICE` e
+menzionare visibilmente **Common Resources & Power** come produttore. L'uso
+commerciale richiede un'autorizzazione scritta separata di Common Resources &
+Power.
+
+Privacy Keyboard may be used, modified, and redistributed only for
+**noncommercial** purposes under the
+[PolyForm Noncommercial License 1.0.0](LICENSE). Every copy, redistribution,
+modified version, or derivative work must retain `LICENSE` and `NOTICE` and
+visibly credit **Common Resources & Power** as the producer. Commercial use
+requires separate written permission from Common Resources & Power.
 
 ## Privacy
 
