@@ -1,7 +1,5 @@
 # Privacy Keyboard
 
-**Produced by Common Resources & Power.**
-
 Keyboard Android privacy-first (`InputMethodService`), installabile e
 selezionabile nelle impostazioni di sistema.
 
@@ -21,9 +19,6 @@ Privacy Keyboard may be used, modified, and redistributed only for
 modified version, or derivative work must retain `LICENSE` and `NOTICE` and
 visibly credit **Common Resources & Power** as the producer. Commercial use
 requires separate written permission from Common Resources & Power.
-
-Keyboard Android privacy-first (`InputMethodService`), installabile e
-selezionabile nelle impostazioni di sistema.
 
 ## Privacy
 
@@ -67,7 +62,7 @@ selezionabile nelle impostazioni di sistema.
 ## Identità del pacchetto
 
 - applicationId: `app.privacy.keyboard`
-- versionCode: 7, versionName: 1.6
+- versionCode: 8, versionName: 1.7
 - minSdk: 26, targetSdk: 35, compileSdk: 35
 - Permessi: **nessuno**
 
@@ -116,6 +111,37 @@ Non è una release firmata per la distribuzione.
 - `app/src/main/res/xml/method.xml` — dichiarazione IME e sottotipi IT/EN/JA
 
 ## Changelog
+
+### 1.7 (versionCode 8)
+
+- **Simboli pagina 1/2**: pagina 1 numeri, `@#€$£%&-+()`, `*"':;!?/\=`;
+  pagina 2 (`=\<`) `_~\`^|<>[]{}`, `«»“”‘’•…—–°`, `§¥©®™÷×±²³½`.
+  Long-press: `,`→`<`, `.`→`>`/`…`/`•`, `-`→`—`/`–`/`_`, virgolette
+  tipografiche, valute correlate, `0`→`°`. Rimossa la riga vocali
+  accentate duplicata (long-press vocali resta).
+- **Campi speciali automatici** da `EditorInfo.inputType`: tastierino
+  numerico per numero/PIN, telefono (`+*#`), data/ora (`/: -`), con segni
+  `+-*/=.,`; email/URL con `@ . / : - _` evidenti. Password/protetti:
+  anteprima, clipboard ed editing di sistema disabilitati.
+- **Editing essenziale**: pulsante ✎ apre barra compatta con frecce
+  cursore, inizio/fine, Tab, Delete in avanti, cancella parola,
+  Seleziona tutto/Copia/Taglia/Incolla di sistema solo su tocco
+  esplicito, ⌄ Nascondi tastiera. Dopo editing esterno/selezione/incolla
+  l'anteprima di sessione è azzerata per non mostrare testo non
+  allineato. Nessuna lettura automatica di testo preesistente o clipboard
+  (cancella parola calcola solo la lunghezza, senza salvare/mostrare).
+  Swipe su spazio non implementato per non ritardare lo spazio immediato:
+  frecce in barra editing.
+- **Giapponese**: `、。` diretti nella riga inferiore, pagina simboli JP
+  con `・「」『』？！〜¥ー…`; romaji/kana/dakuten/katakana/candidati
+  invariati, dizionario locale limitato a 347 voci dichiarato.
+- **Accessibilità**: etichette screen reader su tasti speciali e azioni
+  editing, stato premuto immediato. Impostazioni rimandate dichiarate
+  (nessuno storage di preferenze in questa versione); nascondi tastiera
+  incluso. **Senza emoji, zero permessi**, niente vibrazione/suono/
+  dettatura/GIF/traduzione/suggerimenti appresi.
+- Logo, anteprima, clipboard cifrata con correzione IV, long-press, 🌐,
+  ➤ Invia e stessa chiave debug invariati.
 
 ### 1.6 (versionCode 7)
 

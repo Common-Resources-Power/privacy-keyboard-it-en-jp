@@ -70,7 +70,8 @@ public final class PrivacyKeyboardService extends InputMethodService {
 
     private enum KeyKind {
         CHARACTER, SHIFT, BACKSPACE, LANGUAGE, SYMBOLS, SPACE, ENTER,
-        JAPANESE_PAGE, DAKUTEN, HANDAKUTEN, LANGUAGE_OPTION, CLOSE_SELECTOR
+        JAPANESE_PAGE, DAKUTEN, HANDAKUTEN, LANGUAGE_OPTION, CLOSE_SELECTOR,
+        SYMBOLS_PAGE_2, EDIT_ACTION
     }
 
     private static final class KeyBinding {
@@ -89,6 +90,10 @@ public final class PrivacyKeyboardService extends InputMethodService {
 
     private Language language = Language.ITALIAN;
     private boolean symbols;
+    private boolean symbolsPage2;
+    private boolean editingOpen;
+    private FieldLayoutDecider.Layout fieldLayout =
+            FieldLayoutDecider.Layout.NORMAL;
     private boolean shift;
     private boolean capsLock;
     private long lastShiftTapMs;
@@ -124,6 +129,7 @@ public final class PrivacyKeyboardService extends InputMethodService {
 
     private static final Map<Character, String> ALTERNATIVES = new HashMap<>();
     private static final Map<Character, String> KANA_ALTERNATIVES = new HashMap<>();
+    private static final Map<Character, String> SYMBOL_ALTERNATIVES = new HashMap<>();
     private static final Map<Character, Character> DAKUTEN = new HashMap<>();
     private static final Map<Character, Character> HANDAKUTEN = new HashMap<>();
 
@@ -178,6 +184,18 @@ public final class PrivacyKeyboardService extends InputMethodService {
         KANA_ALTERNATIVES.put('よ', "ょ");
         KANA_ALTERNATIVES.put('わ', "ゎ");
         KANA_ALTERNATIVES.put('を', "ヲ");
+
+        SYMBOL_ALTERNATIVES.put(',', "<");
+        SYMBOL_ALTERNATIVES.put('.', ">…•");
+        SYMBOL_ALTERNATIVES.put('-', "—–_");
+        SYMBOL_ALTERNATIVES.put('"', "“”«»");
+        SYMBOL_ALTERNATIVES.put('\'', "‘’");
+        SYMBOL_ALTERNATIVES.put('€', "$£¥");
+        SYMBOL_ALTERNATIVES.put('$', "€£¥");
+        SYMBOL_ALTERNATIVES.put('0', "°");
+        SYMBOL_ALTERNATIVES.put('/', "\\|");
+        SYMBOL_ALTERNATIVES.put('?', "？");
+        SYMBOL_ALTERNATIVES.put('!', "！");
 
         String plain = "かきくけこさしすせそたちつてとはひふへほ";
         String voiced = "がぎぐげござじずぜぞだぢづでどばびぶべぼ";
@@ -250,6 +268,10 @@ public final class PrivacyKeyboardService extends InputMethodService {
         shift = false;
         capsLock = false;
         symbols = false;
+        symbolsPage2 = false;
+        editingOpen = false;
+        fieldLayout = FieldLayoutDecider.decide(
+                info != null ? info.inputType : 0);
         selectorOpen = false;
         clipboardOpen = false;
         confirmClearClipboard = false;
@@ -318,8 +340,28 @@ public final class PrivacyKeyboardService extends InputMethodService {
         previewRow.setOrientation(LinearLayout.HORIZONTAL);
         previewRow.addView(previewBar, new LinearLayout.LayoutParams(
                 0, dp(40), 1f));
+        Button editingButton = new Button(this);
+        editingButton.setText("✎");
+        editingButton.setTextSize(17);
+        editingButton.setSoundEffectsEnabled(false);
+        editingButton.setContentDescription("Barra editing / Editing bar");
+        editingButton.setBackgroundColor(Color.argb(210, 30, 24, 58));
+        editingButton.setEnabled(!sensitiveField);
+        editingButton.setAlpha(sensitiveField ? 0.35f : 1f);
+        editingButton.setOnTouchListener((view, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN
+                    && !sensitiveField) {
+                view.setPressed(true);
+                editingOpen = !editingOpen;
+                rebuild();
+            }
+            return true;
+        });
+        previewRow.addView(editingButton, new LinearLayout.LayoutParams(
+                dp(52), dp(40)));
         Button clipboardButton = new Button(this);
         clipboardButton.setText("📋");
+        clipboardButton.setContentDescription("Clipboard cifrata / Encrypted clipboard");
         clipboardButton.setTextSize(17);
         clipboardButton.setSoundEffectsEnabled(false);
         clipboardButton.setBackgroundColor(Color.argb(210, 30, 24, 58));
@@ -374,7 +416,12 @@ public final class PrivacyKeyboardService extends InputMethodService {
             return;
         }
 
-        if (language == Language.JAPANESE_ROMAJI && !sensitiveField) {
+        if (editingOpen && !sensitiveField) {
+            buildEditingBar();
+        }
+
+        if (language == Language.JAPANESE_ROMAJI && !sensitiveField
+                && !FieldLayoutDecider.isNumericPad(fieldLayout)) {
             candidateBar = new LinearLayout(this);
             candidateBar.setOrientation(LinearLayout.HORIZONTAL);
             candidateBar.setBackgroundColor(Color.argb(175, 24, 18, 48));
@@ -388,11 +435,17 @@ public final class PrivacyKeyboardService extends InputMethodService {
             candidateBar = null;
         }
 
-        if (symbols) {
-            addRow("1234567890");
-            addRow("@#€%&-+()");
-            addRow("*\"':;!?/\\");
-            addRow("àèéìòùäöüç");
+        if (FieldLayoutDecider.isNumericPad(fieldLayout)) {
+            addNumericPad();
+        } else if (symbols) {
+            boolean japanese = language == Language.JAPANESE_ROMAJI
+                    || language == Language.JAPANESE_KANA;
+            String[] rows = japanese ? Layouts.SYMBOLS_JAPANESE
+                    : symbolsPage2 ? Layouts.SYMBOLS_PAGE_2
+                    : Layouts.SYMBOLS_PAGE_1;
+            for (String row : rows) {
+                addRow(row);
+            }
         } else if (language == Language.JAPANESE_KANA) {
             addRow("あいうえおかきくけこ");
             addRow("さしすせそたちつてと");
@@ -687,18 +740,185 @@ public final class PrivacyKeyboardService extends InputMethodService {
     private void addControlRow() {
         LinearLayout row = newRow();
         row.addView(makeKey(KeyKind.LANGUAGE, "🌐", 1.7f, null));
-        if (language == Language.JAPANESE_ROMAJI
-                || language == Language.JAPANESE_KANA) {
+        boolean japanese = language == Language.JAPANESE_ROMAJI
+                || language == Language.JAPANESE_KANA;
+        if (FieldLayoutDecider.isNumericPad(fieldLayout)) {
+            row.addView(makeKey(KeyKind.BACKSPACE, "⌫", 1.6f, null));
+            row.addView(makeKey(KeyKind.SPACE, "", 2.5f, null));
+            row.addView(makeKey(KeyKind.ENTER, "⏎", 1.6f, null));
+            root.addView(row);
+            return;
+        }
+        if (japanese) {
             row.addView(makeKey(KeyKind.JAPANESE_PAGE,
                     language == Language.JAPANESE_ROMAJI ? "かな" : "romaji",
                     1.4f, null));
         }
         row.addView(makeKey(KeyKind.SYMBOLS, "?123", 1.4f, null));
-        row.addView(makeKey(KeyKind.CHARACTER, ",", 1f, null));
-        row.addView(makeKey(KeyKind.SPACE, "", 4f, null));
-        row.addView(makeKey(KeyKind.CHARACTER, ".", 1f, null));
+        if (symbols && !japanese) {
+            row.addView(makeKey(KeyKind.SYMBOLS_PAGE_2,
+                    symbolsPage2 ? "?123" : "=\\<", 1.2f, null));
+        }
+        if (fieldLayout == FieldLayoutDecider.Layout.EMAIL && !symbols) {
+            row.addView(makeKey(KeyKind.CHARACTER, "@", 1f, null));
+            row.addView(makeKey(KeyKind.SPACE, "", 2.6f, null));
+            row.addView(makeKey(KeyKind.CHARACTER, ".", 1f, null));
+            row.addView(makeKey(KeyKind.CHARACTER, "-", 1f, null));
+            row.addView(makeKey(KeyKind.CHARACTER, "_", 1f, null));
+        } else if (fieldLayout == FieldLayoutDecider.Layout.URL && !symbols) {
+            row.addView(makeKey(KeyKind.CHARACTER, "/", 1f, null));
+            row.addView(makeKey(KeyKind.SPACE, "", 2.6f, null));
+            row.addView(makeKey(KeyKind.CHARACTER, ".", 1f, null));
+            row.addView(makeKey(KeyKind.CHARACTER, ":", 1f, null));
+            row.addView(makeKey(KeyKind.CHARACTER, "-", 1f, null));
+            row.addView(makeKey(KeyKind.CHARACTER, "_", 1f, null));
+        } else {
+            row.addView(makeKey(KeyKind.CHARACTER,
+                    japanese ? "、" : ",", 1f, null));
+            row.addView(makeKey(KeyKind.SPACE, "", 4f, null));
+            row.addView(makeKey(KeyKind.CHARACTER,
+                    japanese ? "。" : ".", 1f, null));
+        }
         row.addView(makeKey(KeyKind.ENTER, "⏎", 1.6f, null));
         root.addView(row);
+    }
+
+    private void addNumericPad() {
+        String[] rows = fieldLayout == FieldLayoutDecider.Layout.PHONE
+                ? Layouts.PHONE_PAD
+                : fieldLayout == FieldLayoutDecider.Layout.DATETIME
+                ? Layouts.DATETIME_PAD : Layouts.NUMERIC_PAD;
+        for (String rowText : rows) {
+            LinearLayout row = newRow();
+            for (int i = 0; i < rowText.length(); i++) {
+                String key = String.valueOf(rowText.charAt(i));
+                if ("⌫".equals(key)) {
+                    row.addView(makeKey(KeyKind.BACKSPACE, key, 1f, null));
+                } else {
+                    row.addView(makeKey(KeyKind.CHARACTER, key, 1f, null));
+                }
+            }
+            root.addView(row);
+        }
+    }
+
+    // ------------------------------------------------------------ editing
+
+    private void buildEditingBar() {
+        LinearLayout row1 = newRow();
+        row1.addView(editButton("◀", "Cursore sinistra / Cursor left",
+                () -> editKey(KeyEvent.KEYCODE_DPAD_LEFT)));
+        row1.addView(editButton("▶", "Cursore destra / Cursor right",
+                () -> editKey(KeyEvent.KEYCODE_DPAD_RIGHT)));
+        row1.addView(editButton("⇤", "Inizio / Start",
+                () -> editKey(KeyEvent.KEYCODE_MOVE_HOME)));
+        row1.addView(editButton("⇥", "Fine / End",
+                () -> editKey(KeyEvent.KEYCODE_MOVE_END)));
+        row1.addView(editButton("Tab", "Tab",
+                () -> editKey(KeyEvent.KEYCODE_TAB)));
+        row1.addView(editButton("⌦", "Cancella avanti / Delete forward",
+                () -> editKey(KeyEvent.KEYCODE_FORWARD_DEL)));
+        row1.addView(editButton("⌫ parola", "Cancella parola / Delete word",
+                this::deleteWord));
+        root.addView(row1);
+        LinearLayout row2 = newRow();
+        row2.addView(editButton("Seleziona", "Seleziona tutto / Select all",
+                () -> editContextAction(android.R.id.selectAll)));
+        row2.addView(editButton("Copia", "Copia / Copy",
+                () -> editContextAction(android.R.id.copy)));
+        row2.addView(editButton("Taglia", "Taglia / Cut",
+                () -> editContextAction(android.R.id.cut)));
+        row2.addView(editButton("Incolla", "Incolla / Paste",
+                () -> editContextAction(android.R.id.paste)));
+        row2.addView(editButton("⌄ Nascondi", "Nascondi tastiera / Hide keyboard",
+                () -> requestHideSelf(0)));
+        root.addView(row2);
+    }
+
+    private Button editButton(String label, String description,
+            Runnable action) {
+        Button button = new Button(this);
+        button.setText(label);
+        button.setTextSize(14);
+        button.setTextColor(Color.WHITE);
+        button.setAllCaps(false);
+        button.setSoundEffectsEnabled(false);
+        button.setContentDescription(description);
+        button.setBackground(keyBackground());
+        button.setPadding(0, 0, 0, 0);
+        button.setMinHeight(0);
+        button.setMinimumHeight(0);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, dp(44), 1f);
+        lp.setMargins(dp(2), dp(2), dp(2), dp(2));
+        button.setLayoutParams(lp);
+        button.setOnTouchListener((view, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                view.setPressed(true);
+                if (!sensitiveField) {
+                    action.run();
+                }
+            }
+            return true;
+        });
+        return button;
+    }
+
+    /** After external editing the session preview no longer aligns. */
+    private void afterExternalEdit() {
+        preview.reset(sensitiveField);
+        updatePreviewBar();
+    }
+
+    private void editKey(int keyCode) {
+        commitRomajiIfAny();
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) {
+            return;
+        }
+        ic.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, keyCode));
+        ic.sendKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, keyCode));
+        afterExternalEdit();
+    }
+
+    private void editContextAction(int actionId) {
+        commitRomajiIfAny();
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) {
+            return;
+        }
+        // System clipboard is touched only by this explicit tap.
+        ic.performContextMenuAction(actionId);
+        afterExternalEdit();
+    }
+
+    private void deleteWord() {
+        if (romajiBuffer.length() > 0) {
+            romajiBuffer.setLength(0);
+            selectedCandidate = -1;
+            updateComposing();
+            return;
+        }
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) {
+            return;
+        }
+        // Only the length of the trailing word is computed; the text is
+        // never stored, shown or logged.
+        CharSequence before = ic.getTextBeforeCursor(64, 0);
+        if (before == null || before.length() == 0) {
+            return;
+        }
+        int end = before.length();
+        int start = end;
+        while (start > 0 && Character.isWhitespace(before.charAt(start - 1))) {
+            start--;
+        }
+        while (start > 0 && !Character.isWhitespace(before.charAt(start - 1))) {
+            start--;
+        }
+        ic.deleteSurroundingText(end - start, 0);
+        afterExternalEdit();
     }
 
     private LinearLayout newRow() {
@@ -793,12 +1013,39 @@ public final class PrivacyKeyboardService extends InputMethodService {
                         || kind == KeyKind.CLOSE_SELECTOR ? 56 : 54), weight);
         lp.setMargins(dp(2), dp(2), dp(2), dp(2));
         button.setLayoutParams(lp);
-        button.setContentDescription(value);
+        button.setContentDescription(contentDescriptionFor(kind, value));
 
         KeyBinding binding = new KeyBinding(button, kind, value, option);
         bindings.add(binding);
         button.setOnTouchListener(new KeyTouchListener(binding));
         return button;
+    }
+
+    private static String contentDescriptionFor(KeyKind kind, String value) {
+        switch (kind) {
+            case SHIFT:
+                return "Maiuscole / Shift";
+            case BACKSPACE:
+                return "Cancella / Backspace";
+            case LANGUAGE:
+                return "Lingua / Language";
+            case SYMBOLS:
+                return "Simboli o lettere / Symbols or letters";
+            case SYMBOLS_PAGE_2:
+                return "Altri simboli / More symbols";
+            case SPACE:
+                return "Spazio / Space";
+            case ENTER:
+                return "Invio a capo / Enter";
+            case JAPANESE_PAGE:
+                return "Romaji o kana / Romaji or kana";
+            case DAKUTEN:
+                return "Dakuten";
+            case HANDAKUTEN:
+                return "Handakuten";
+            default:
+                return value;
+        }
     }
 
     private StateListDrawable keyBackground() {
@@ -820,12 +1067,13 @@ public final class PrivacyKeyboardService extends InputMethodService {
             return options;
         }
         char base = binding.value.charAt(0);
-        String alternatives = null;
+        String alternatives = SYMBOL_ALTERNATIVES.get(base);
         if (!symbols && language == Language.JAPANESE_KANA) {
             alternatives = KANA_ALTERNATIVES.get(base);
         } else if (!symbols
                 && (language == Language.ITALIAN
-                || language == Language.ENGLISH)) {
+                || language == Language.ENGLISH)
+                && Character.isLetter(base)) {
             alternatives = ALTERNATIVES.get(Character.toLowerCase(base));
         }
         if (alternatives == null) {
@@ -1087,6 +1335,7 @@ public final class PrivacyKeyboardService extends InputMethodService {
                 commitRomajiIfAny();
                 language = binding.option;
                 symbols = false;
+                symbolsPage2 = false;
                 shift = false;
                 capsLock = false;
                 selectorOpen = false;
@@ -1099,6 +1348,12 @@ public final class PrivacyKeyboardService extends InputMethodService {
             case SYMBOLS:
                 commitRomajiIfAny();
                 symbols = !symbols;
+                symbolsPage2 = false;
+                rebuild();
+                break;
+            case SYMBOLS_PAGE_2:
+                commitRomajiIfAny();
+                symbolsPage2 = !symbolsPage2;
                 rebuild();
                 break;
             case SPACE:
@@ -1113,6 +1368,7 @@ public final class PrivacyKeyboardService extends InputMethodService {
                         ? Language.JAPANESE_KANA
                         : Language.JAPANESE_ROMAJI;
                 symbols = false;
+                symbolsPage2 = false;
                 rebuild();
                 break;
             case DAKUTEN:
