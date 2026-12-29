@@ -100,6 +100,7 @@ public final class PrivacyKeyboardService extends InputMethodService {
     private boolean confirmClearClipboard;
     private String clipboardStatus = "";
     private ClipboardVault vault;
+    private long lastSendMs;
     private boolean selectorOpen;
     private final StringBuilder romajiBuffer = new StringBuilder();
 
@@ -336,7 +337,26 @@ public final class PrivacyKeyboardService extends InputMethodService {
             return true;
         });
         previewRow.addView(clipboardButton, new LinearLayout.LayoutParams(
-                dp(56), dp(40)));
+                dp(52), dp(40)));
+        // Dedicated, always-visible Send button, distinct from the
+        // Enter (newline) key in the control row.
+        Button sendButton = new Button(this);
+        sendButton.setText(sendLabel());
+        sendButton.setTextSize(16);
+        sendButton.setTextColor(Color.WHITE);
+        sendButton.setAllCaps(false);
+        sendButton.setSoundEffectsEnabled(false);
+        sendButton.setContentDescription("Invia testo / Send text");
+        sendButton.setBackgroundColor(Color.argb(242, 0, 121, 107));
+        sendButton.setOnTouchListener((view, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                view.setPressed(true);
+                onSend();
+            }
+            return true;
+        });
+        previewRow.addView(sendButton, new LinearLayout.LayoutParams(
+                dp(112), dp(40)));
         root.addView(previewRow, new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(40)));
         updatePreviewBar();
@@ -1167,6 +1187,63 @@ public final class PrivacyKeyboardService extends InputMethodService {
             }
         }
         return false;
+    }
+
+    private String sendLabel() {
+        switch (language) {
+            case ENGLISH:
+                return "➤ Send";
+            case JAPANESE_ROMAJI:
+            case JAPANESE_KANA:
+                return "➤ 送信";
+            default:
+                return "➤ Invia";
+        }
+    }
+
+    /**
+     * Dedicated Send: confirm any romaji composition first, then run the
+     * declared editor action when useful, otherwise fall back to a
+     * KEYCODE_ENTER key event, and only as a last resort insert a
+     * newline. The session preview is cleared only after a successful
+     * send; on newline fallback it stays, with the newline visible.
+     */
+    private void onSend() {
+        long now = System.currentTimeMillis();
+        if (now - lastSendMs < 350) {
+            return;
+        }
+        lastSendMs = now;
+        if (romajiBuffer.length() > 0) {
+            commitRomajiIfAny();
+        }
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null) {
+            return;
+        }
+        EditorInfo info = getCurrentInputEditorInfo();
+        int imeOptions = info != null ? info.imeOptions : 0;
+        SendActionDecider.Decision decision =
+                SendActionDecider.decide(imeOptions);
+        boolean sent = false;
+        if (decision.route == SendActionDecider.Route.EDITOR_ACTION) {
+            sent = ic.performEditorAction(decision.editorAction);
+        }
+        if (!sent) {
+            boolean down = ic.sendKeyEvent(new KeyEvent(
+                    KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER));
+            boolean up = ic.sendKeyEvent(new KeyEvent(
+                    KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER));
+            sent = down && up;
+        }
+        if (sent) {
+            preview.reset(sensitiveField);
+            updatePreviewBar();
+        } else {
+            ic.commitText("\n", 1);
+            preview.appendCommitted("\n");
+            updatePreviewBar();
+        }
     }
 
     private void onEnter() {

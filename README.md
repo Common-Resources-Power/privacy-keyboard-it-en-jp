@@ -22,6 +22,9 @@ modified version, or derivative work must retain `LICENSE` and `NOTICE` and
 visibly credit **Common Resources & Power** as the producer. Commercial use
 requires separate written permission from Common Resources & Power.
 
+Keyboard Android privacy-first (`InputMethodService`), installabile e
+selezionabile nelle impostazioni di sistema.
+
 ## Privacy
 
 - **Nessun permesso dichiarato nel manifest.** In particolare niente
@@ -34,7 +37,7 @@ requires separate written permission from Common Resources & Power.
 - Il testo digitato non viene salvato su disco, preferenze o log.
 - Campi password (testo, visibile, web e numerici): solo commit diretto,
   mai testo in composizione, nessuna lettura del contenuto.
-- Nessun accesso a contatti, SMS, microfono, posizione o file. Clipboard solo su azione esplicita dell’utente, senza monitoraggio; testi salvati cifrati a riposo (vedi 1.4/1.5).
+- Nessun accesso a contatti, SMS, microfono, posizione, file o clipboard.
 
 ## Lingue e funzioni
 
@@ -64,7 +67,7 @@ requires separate written permission from Common Resources & Power.
 ## Identità del pacchetto
 
 - applicationId: `app.privacy.keyboard`
-- versionCode: 6, versionName: 1.5
+- versionCode: 7, versionName: 1.6
 - minSdk: 26, targetSdk: 35, compileSdk: 35
 - Permessi: **nessuno**
 
@@ -113,6 +116,28 @@ Non è una release firmata per la distribuzione.
 - `app/src/main/res/xml/method.xml` — dichiarazione IME e sottotipi IT/EN/JA
 
 ## Changelog
+
+### 1.6 (versionCode 7)
+
+- **Pulsante dedicato ➤ Invia / ➤ Send / ➤ 送信**: grande, teal, sempre
+  visibile all'estremità destra della striscia di anteprima accanto a 📋,
+  in layout IT/EN/romaji/kana/simboli, content description «Invia testo /
+  Send text», distinto dal tasto ⏎ che resta per a-capo/conferma
+  composizione. Comportamento: conferma prima l'eventuale composizione
+  romaji (candidato selezionato o hiragana) nello stesso gesto; esegue
+  l'azione IME dichiarata (Send/Search/Go/Done/Next) con
+  `performEditorAction` quando utile; altrimenti fallback
+  `KEYCODE_ENTER` down/up via `sendKeyEvent`, anche con
+  `IME_FLAG_NO_ENTER_ACTION`; solo se anche il fallback fallisce inserisce
+  a-capo. Anteprima di sessione azzerata solo dopo invio riuscito; se
+  inserisce solo a-capo l'anteprima resta con ⏎ visibile. Protezione
+  anti doppio invio per singolo tocco (commit su `ACTION_DOWN`, guardia
+  350 ms). Campi protetti: invio secondo azione del campo, anteprima e
+  clipboard restano protette. Limite reale: alcune app possono ignorare
+  sia azione IME sia `KEYCODE_ENTER` e richiedere il loro pulsante
+  interno; nessun invio universale promesso.
+- Privacy, logo, anteprima, clipboard cifrata con correzione IV,
+  long-press, selettore 🌐, giapponese e stessa chiave debug invariati.
 
 ### 1.5 (versionCode 6)
 
