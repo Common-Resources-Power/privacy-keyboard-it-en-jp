@@ -32,8 +32,8 @@ mkdir -p build/compiled-res build/gen build/classes build/dex
     --java build/gen \
     --min-sdk-version 26 \
     --target-sdk-version 35 \
-    --version-code 29 \
-    --version-name 1.28 \
+    --version-code 30 \
+    --version-name 1.29 \
     build/compiled-res/*.flat
 
 find app/src/main/java build/gen -name '*.java' > build/sources.txt

@@ -2,7 +2,7 @@
 
 Privacy-first Android keyboard (`InputMethodService`), currently in **beta** and distributed as a **debug-signed APK**, not a store release.
 
-**Current beta:** [v1.28 prerelease](https://github.com/Common-Resources-Power/crp-keyboard/releases/tag/v1.28) — translation replacement confirmed on a physical device; not every editor or language has been device-tested.
+**Current beta:** [v1.29 prerelease](https://github.com/Common-Resources-Power/crp-keyboard/releases/tag/v1.29) — current version is shown on the main screen and in the language selector, confirmed on a physical device. v1.28 translation replacement was also confirmed on a physical device; not every editor or language has been device-tested.
 
 ## English
 
@@ -11,7 +11,7 @@ Privacy-first Android keyboard (`InputMethodService`), currently in **beta** and
 - Translation preview before replacement. Offline translation is the default when available on the device.
 - Online translation uses **MyMemory** only after explicit consent on every use. Detected proper names are masked locally before sending and restored afterwards; masking is heuristic and can miss or over-mask names.
 - **Only declared permission: `INTERNET`**, used solely for confirmed online translation. No tracking, analytics, account, or advertising.
-- Package: `app.privacy.keyboard`, version 1.28 (versionCode 29), minSdk 26, targetSdk 35.
+- Package: `app.privacy.keyboard`, version 1.29 (versionCode 30), minSdk 26, targetSdk 35.
 - License: PolyForm Noncommercial 1.0.0; retain `LICENSE` and `NOTICE` and visibly credit Common Resources & Power. Commercial use requires separate written permission.
 
 ## Italiano
@@ -71,7 +71,7 @@ Tastiera Android privacy-first, attualmente in **beta** e distribuita come **APK
 ## Identità del pacchetto
 
 - applicationId: `app.privacy.keyboard`
-- versionCode: 29, versionName: 1.28
+- versionCode: 30, versionName: 1.29
 - minSdk: 26, targetSdk: 35, compileSdk: 35
 - Permessi: **solo `INTERNET`** (traduzione online confermata; offline predefinita)
 
@@ -116,10 +116,15 @@ Non è una release firmata per la distribuzione.
 - `app/src/main/java/app/privacy/keyboard/PrivacyKeyboardService.java` — IME
 - `app/src/main/java/app/privacy/keyboard/RomajiConverter.java` — romaji → hiragana
 - `app/src/main/java/app/privacy/keyboard/KeyGestureTracker.java` — macchina a stati touch anti-doppio-commit
-- `app/src/main/java/app/privacy/keyboard/MainActivity.java` — setup e campi di prova
+- `app/src/main/java/app/privacy/keyboard/MainActivity.java` — setup, versione corrente e campi di prova
+- `app/src/main/java/app/privacy/keyboard/AppVersion.java` — lettura `versionName` dal pacchetto installato
 - `app/src/main/res/xml/method.xml` — dichiarazione IME e sottotipi IT/EN/JA (il sottotipo ID non è ancora dichiarato in method.xml, anche se Bahasa Indonesia è selezionabile nell’app)
 
 ## Changelog
+
+### 1.29 (versionCode 30)
+- Current installed version is now clearly visible under the title on the main/setup screen and in the language selector heading. The value is read from the installed package (`versionName`), not hard-coded in the UI, and its label is localized in Italian, English, Japanese and Bahasa Indonesia.
+- No keyboard, translation, masking, vault, permission, applicationId or data-format change. English remains the first-install default and a saved language choice is preserved.
 
 ### 1.28 (versionCode 29)
 - Fixed translation deleted after replacement: safe verified

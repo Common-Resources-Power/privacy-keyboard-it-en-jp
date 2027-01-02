@@ -37,6 +37,12 @@ public final class MainActivity extends Activity {
 
         Strings.Lang lang = resolveLanguage();
 
+        TextView version = new TextView(this);
+        version.setText(String.format(Strings.get(lang, "current_version"),
+                AppVersion.current(this)));
+        version.setTextSize(18);
+        root.addView(version, matchWrap());
+
         TextView body = new TextView(this);
         body.setTextSize(16);
         body.setText(Strings.get(lang, "main_body"));

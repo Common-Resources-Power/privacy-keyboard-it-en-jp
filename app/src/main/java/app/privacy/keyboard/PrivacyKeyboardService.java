@@ -1846,7 +1846,8 @@ public final class PrivacyKeyboardService extends InputMethodService {
 
     private void buildLanguageSelector() {
         TextView heading = new TextView(this);
-        heading.setText(t("language_heading"));
+        heading.setText(t("language_heading") + "\n"
+                + tf("current_version", AppVersion.current(this)));
         heading.setBackgroundColor(Color.argb(190, 24, 18, 48));
         heading.setTextColor(Color.WHITE);
         heading.setTextSize(17);
