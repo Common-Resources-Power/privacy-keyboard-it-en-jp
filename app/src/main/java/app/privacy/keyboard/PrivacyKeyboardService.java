@@ -13,6 +13,10 @@ import android.inputmethodservice.InputMethodService;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.InputType;
+import android.text.Layout;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.BackgroundColorSpan;
 import android.text.TextUtils;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -21,6 +25,7 @@ import android.view.View;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
@@ -38,7 +43,8 @@ import java.util.Map;
  * Privacy-first keyboard, version 1.1.
  *
  * Privacy guarantees implemented in code:
- * - no permissions in the manifest, hence no network access is possible;
+ * - single INTERNET permission, used only for confirmed online
+ *   translation; offline translation is the default;
  * - no storage of typed text, no suggestions, autocorrect or learning;
  * - password fields get direct commits only, never composing text;
  * - no clipboard access.
@@ -66,7 +72,29 @@ public final class PrivacyKeyboardService extends InputMethodService {
     private static final long BACKSPACE_FIRST_REPEAT_MS = 400;
     private static final long BACKSPACE_REPEAT_MS = 60;
 
-    private enum Language { ITALIAN, ENGLISH, JAPANESE_ROMAJI, JAPANESE_KANA }
+    private Strings.Lang lang() {
+        switch (language) {
+            case ENGLISH:
+                return Strings.Lang.EN;
+            case INDONESIAN:
+                return Strings.Lang.ID;
+            case JAPANESE_ROMAJI:
+            case JAPANESE_KANA:
+                return Strings.Lang.JP;
+            default:
+                return Strings.Lang.IT;
+        }
+    }
+
+    private String t(String key) {
+        return Strings.get(lang(), key);
+    }
+
+    private String tf(String key, Object... args) {
+        return String.format(java.util.Locale.ROOT, t(key), args);
+    }
+
+    private enum Language { ITALIAN, ENGLISH, JAPANESE_ROMAJI, JAPANESE_KANA, INDONESIAN }
 
     private enum KeyKind {
         CHARACTER, SHIFT, BACKSPACE, LANGUAGE, SYMBOLS, SPACE, ENTER,
@@ -88,7 +116,8 @@ public final class PrivacyKeyboardService extends InputMethodService {
         }
     }
 
-    private Language language = Language.ITALIAN;
+    private Language language = Language.ENGLISH;
+    private boolean languageLoaded;
     private boolean symbols;
     private boolean symbolsPage2;
     private boolean editingOpen;
@@ -102,9 +131,38 @@ public final class PrivacyKeyboardService extends InputMethodService {
     private final SessionPreview preview = new SessionPreview();
     private TextView previewBar;
     private boolean clipboardOpen;
+    private boolean translateOpen;
+    private String translateSource = "";
+    private String translateOriginal = "";
+    private int translateMode; // 0 note selection 1 note 2 host selection 3 session
+    private String translateTarget = "en";
+    private String translateResult = "";
+    private String translateStatus = "";
+    private boolean translateConsentPending;
+    private final TranslateEngine.ConsentGate translateGate =
+            new TranslateEngine.ConsentGate();
     private boolean confirmClearClipboard;
     private String clipboardStatus = "";
     private ClipboardVault vault;
+    private NoteVault noteVault;
+    private boolean notesOpen;
+    private boolean noteEditing;
+    private int noteIndex = -1;
+    private final NoteEditor noteEditor = new NoteEditor();
+    private TextView noteView;
+    private String notesStatus = "";
+    private int confirmDeleteNote = -1;
+    private boolean confirmDiscardNote;
+    private final Handler noteTouchHandler =
+            new Handler(Looper.getMainLooper());
+    private Runnable noteLongPress;
+    private boolean noteSelecting;
+    private int noteSelectionAnchor;
+    private float noteDownX;
+    private float noteDownY;
+    private PopupWindow selectionPopup;
+    private float noteTouchX;
+    private float noteTouchY;
     private long lastSendMs;
     private boolean selectorOpen;
     private final StringBuilder romajiBuffer = new StringBuilder();
@@ -220,8 +278,44 @@ public final class PrivacyKeyboardService extends InputMethodService {
 
     // ------------------------------------------------------------------ IME
 
+    private void loadLanguagePreference() {
+        if (languageLoaded) return;
+        languageLoaded = true;
+        try {
+            String saved = getSharedPreferences(
+                    "keyboard_prefs", MODE_PRIVATE)
+                    .getString("language", null);
+            long first = 0;
+            long last = 0;
+            try {
+                android.content.pm.PackageInfo info =
+                        getPackageManager().getPackageInfo(
+                                getPackageName(), 0);
+                first = info.firstInstallTime;
+                last = info.lastUpdateTime;
+            } catch (Exception ignored) {
+            }
+            String decided = LanguagePreference.decide(
+                    saved, first, last);
+            language = Language.valueOf(decided);
+            if (saved == null) saveLanguagePreference();
+        } catch (Exception ignored) {
+            language = Language.ENGLISH;
+        }
+    }
+
+    private void saveLanguagePreference() {
+        try {
+            getSharedPreferences("keyboard_prefs", MODE_PRIVATE)
+                    .edit().putString("language", language.name())
+                    .apply();
+        } catch (Exception ignored) {
+        }
+    }
+
     @Override
     public View onCreateInputView() {
+        loadLanguagePreference();
         container = new FrameLayout(this);
 
         // Logo background, decoded once and cached; center-crop fills
@@ -275,6 +369,12 @@ public final class PrivacyKeyboardService extends InputMethodService {
         selectorOpen = false;
         clipboardOpen = false;
         confirmClearClipboard = false;
+        notesOpen = false;
+        noteEditing = false;
+        noteIndex = -1;
+        confirmDeleteNote = -1;
+        confirmDiscardNote = false;
+        notesStatus = "";
         dismissPopup();
         if (root != null) {
             rebuild();
@@ -323,6 +423,7 @@ public final class PrivacyKeyboardService extends InputMethodService {
         if (root == null) {
             return;
         }
+        dismissSelectionPopup();
         dismissPopup();
         bindings.clear();
         root.removeAllViews();
@@ -344,13 +445,14 @@ public final class PrivacyKeyboardService extends InputMethodService {
         editingButton.setText("✎");
         editingButton.setTextSize(17);
         editingButton.setSoundEffectsEnabled(false);
-        editingButton.setContentDescription("Barra editing / Editing bar");
+        editingButton.setContentDescription(t("editing_bar"));
         editingButton.setBackgroundColor(Color.argb(210, 30, 24, 58));
-        editingButton.setEnabled(!sensitiveField);
-        editingButton.setAlpha(sensitiveField ? 0.35f : 1f);
+        editingButton.setEnabled(!sensitiveField && !noteEditing);
+        editingButton.setAlpha(
+                sensitiveField || noteEditing ? 0.35f : 1f);
         editingButton.setOnTouchListener((view, event) -> {
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN
-                    && !sensitiveField) {
+                    && !sensitiveField && !noteEditing) {
                 view.setPressed(true);
                 editingOpen = !editingOpen;
                 rebuild();
@@ -358,18 +460,46 @@ public final class PrivacyKeyboardService extends InputMethodService {
             return true;
         });
         previewRow.addView(editingButton, new LinearLayout.LayoutParams(
-                dp(52), dp(40)));
+                dp(46), dp(40)));
+        Button notesButton = new Button(this);
+        notesButton.setText("📝");
+        notesButton.setTextSize(17);
+        notesButton.setSoundEffectsEnabled(false);
+        notesButton.setContentDescription(t("notepad"));
+        notesButton.setBackgroundColor(Color.argb(210, 30, 24, 58));
+        notesButton.setEnabled(!sensitiveField && !noteEditing);
+        notesButton.setAlpha(
+                sensitiveField || noteEditing ? 0.35f : 1f);
+        notesButton.setOnTouchListener((view, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN
+                    && !sensitiveField) {
+                view.setPressed(true);
+                if (noteEditing) {
+                    notesStatus = t("close_note_first");
+                } else {
+                    notesOpen = !notesOpen;
+                    clipboardOpen = false;
+                    selectorOpen = false;
+                    confirmDeleteNote = -1;
+                }
+                rebuild();
+            }
+            return true;
+        });
+        previewRow.addView(notesButton, new LinearLayout.LayoutParams(
+                dp(46), dp(40)));
         Button clipboardButton = new Button(this);
         clipboardButton.setText("📋");
-        clipboardButton.setContentDescription("Clipboard cifrata / Encrypted clipboard");
+        clipboardButton.setContentDescription(t("encrypted_clipboard"));
         clipboardButton.setTextSize(17);
         clipboardButton.setSoundEffectsEnabled(false);
         clipboardButton.setBackgroundColor(Color.argb(210, 30, 24, 58));
-        clipboardButton.setEnabled(!sensitiveField);
-        clipboardButton.setAlpha(sensitiveField ? 0.35f : 1f);
+        clipboardButton.setEnabled(!sensitiveField && !noteEditing);
+        clipboardButton.setAlpha(
+                sensitiveField || noteEditing ? 0.35f : 1f);
         clipboardButton.setOnTouchListener((view, event) -> {
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN
-                    && !sensitiveField) {
+                    && !sensitiveField && !noteEditing) {
                 view.setPressed(true);
                 clipboardOpen = !clipboardOpen;
                 confirmClearClipboard = false;
@@ -379,7 +509,29 @@ public final class PrivacyKeyboardService extends InputMethodService {
             return true;
         });
         previewRow.addView(clipboardButton, new LinearLayout.LayoutParams(
-                dp(52), dp(40)));
+                dp(46), dp(40)));
+        Button translateButton = new Button(this);
+        translateButton.setText("🌍");
+        translateButton.setTextSize(17);
+        translateButton.setSoundEffectsEnabled(false);
+        translateButton.setContentDescription(t("translate"));
+        translateButton.setBackgroundColor(Color.argb(210, 30, 24, 58));
+        translateButton.setEnabled(!sensitiveField);
+        translateButton.setAlpha(sensitiveField ? 0.35f : 1f);
+        translateButton.setOnTouchListener((view, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN
+                    && !sensitiveField) {
+                view.setPressed(true);
+                if (!translateOpen) captureTranslateSource();
+                translateOpen = !translateOpen;
+                clipboardOpen = false;
+                selectorOpen = false;
+                rebuild();
+            }
+            return true;
+        });
+        previewRow.addView(translateButton, new LinearLayout.LayoutParams(
+                dp(46), dp(40)));
         // Dedicated, always-visible Send button, distinct from the
         // Enter (newline) key in the control row.
         Button sendButton = new Button(this);
@@ -388,7 +540,9 @@ public final class PrivacyKeyboardService extends InputMethodService {
         sendButton.setTextColor(Color.WHITE);
         sendButton.setAllCaps(false);
         sendButton.setSoundEffectsEnabled(false);
-        sendButton.setContentDescription("Invia testo / Send text");
+        sendButton.setContentDescription(t("send_text"));
+        sendButton.setEnabled(!noteEditing);
+        sendButton.setAlpha(noteEditing ? 0.35f : 1f);
         sendButton.setBackgroundColor(Color.argb(242, 0, 121, 107));
         sendButton.setOnTouchListener((view, event) -> {
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
@@ -403,7 +557,26 @@ public final class PrivacyKeyboardService extends InputMethodService {
                 LinearLayout.LayoutParams.MATCH_PARENT, dp(40)));
         updatePreviewBar();
 
-        if (clipboardOpen && !sensitiveField) {
+        if (notesOpen && !noteEditing && !sensitiveField) {
+            candidateBar = null;
+            buildNotesPanel();
+            return;
+        }
+        if (noteEditing && !sensitiveField) {
+            buildNoteEditorPanel();
+            // fall through: keys below write only into the note
+        } else {
+            noteEditing = false;
+            notesOpen = false;
+        }
+
+        if (translateOpen && !sensitiveField) {
+            candidateBar = null;
+            buildTranslatePanel();
+            return;
+        }
+        translateOpen = false;
+        if (clipboardOpen && !sensitiveField && !noteEditing) {
             candidateBar = null;
             buildClipboardMenu();
             return;
@@ -416,7 +589,7 @@ public final class PrivacyKeyboardService extends InputMethodService {
             return;
         }
 
-        if (editingOpen && !sensitiveField) {
+        if (editingOpen && !sensitiveField && !noteEditing) {
             buildEditingBar();
         }
 
@@ -462,6 +635,432 @@ public final class PrivacyKeyboardService extends InputMethodService {
     }
 
 
+
+    // ------------------------------------------------------- translate
+    private void captureTranslateSource() {
+        translateResult = "";
+        translateStatus = "";
+        translateConsentPending = false;
+        if (noteEditing && noteEditor.hasSelection()) {
+            translateMode = 0;
+            translateSource = noteEditor.selectedText();
+        } else if (noteEditing) {
+            translateMode = 1;
+            translateSource = noteEditor.text();
+        } else {
+            CharSequence selected = null;
+            try {
+                if (getCurrentInputConnection() != null) {
+                    selected = getCurrentInputConnection()
+                            .getSelectedText(0);
+                }
+            } catch (Exception ignored) { }
+            if (selected != null && selected.length() > 0) {
+                translateMode = 2;
+                translateSource = selected.toString();
+            } else {
+                translateMode = 3;
+                translateSource = preview.sessionTextCopy();
+            }
+        }
+        if (translateSource == null) translateSource = "";
+        // Track the ORIGINAL source: the editable preview may change
+        // before translation, replacement must remove exactly this.
+        translateOriginal = translateSource;
+    }
+
+    private String sourceLangTag() {
+        switch (language) {
+            case ENGLISH: return "en";
+            case INDONESIAN: return "id";
+            case JAPANESE_ROMAJI:
+            case JAPANESE_KANA: return "ja";
+            default: return "it";
+        }
+    }
+
+    private Button translatePanelButton(String label, Runnable action) {
+        Button b = new Button(this);
+        b.setText(label);
+        b.setAllCaps(false);
+        b.setTextColor(Color.WHITE);
+        b.setSoundEffectsEnabled(false);
+        b.setBackgroundColor(Color.argb(220, 42, 22, 80));
+        b.setOnTouchListener((view, event) -> {
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                view.setPressed(true);
+                action.run();
+            }
+            return true;
+        });
+        return b;
+    }
+
+    private TextView translatePanelText(String text, float size) {
+        TextView v = new TextView(this);
+        v.setText(text);
+        v.setTextColor(Color.WHITE);
+        v.setTextSize(size);
+        v.setPadding(dp(12), dp(6), dp(12), dp(6));
+        v.setBackgroundColor(Color.argb(195, 20, 14, 44));
+        return v;
+    }
+
+    private void buildTranslatePanel() {
+        root.addView(translatePanelText(t("translate_heading"), 17),
+                new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dp(44)));
+        EditText sourceField = new EditText(this);
+        sourceField.setText(translateSource);
+        sourceField.setHint(t("translate_source_hint"));
+        sourceField.setTextColor(Color.WHITE);
+        sourceField.setHintTextColor(Color.argb(180, 255, 255, 255));
+        sourceField.setTextSize(15);
+        sourceField.setBackgroundColor(Color.argb(195, 20, 14, 44));
+        sourceField.setPadding(dp(12), dp(6), dp(12), dp(6));
+        sourceField.setSelection(sourceField.getText().length());
+        sourceField.addTextChangedListener(
+                new android.text.TextWatcher() {
+                    @Override public void beforeTextChanged(
+                            CharSequence c, int a, int b, int d) { }
+                    @Override public void onTextChanged(
+                            CharSequence c, int a, int b, int d) {
+                        translateSource = c.toString();
+                    }
+                    @Override public void afterTextChanged(
+                            android.text.Editable e) { }
+                });
+        root.addView(sourceField, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(64)));
+        LinearLayout pasteRow = new LinearLayout(this);
+        pasteRow.setOrientation(LinearLayout.HORIZONTAL);
+        pasteRow.addView(translatePanelButton(
+                t("translate_paste_external"), () -> {
+                    // Explicit tap only: no automatic clipboard reading.
+                    String text = "";
+                    try {
+                        ClipboardManager manager = (ClipboardManager)
+                                getSystemService(
+                                        Context.CLIPBOARD_SERVICE);
+                        if (manager != null && manager.hasPrimaryClip()) {
+                            ClipData clip = manager.getPrimaryClip();
+                            if (clip != null && clip.getItemCount() > 0) {
+                                CharSequence coerced = clip.getItemAt(0)
+                                        .coerceToText(this);
+                                if (coerced != null) {
+                                    text = coerced.toString();
+                                }
+                            }
+                        }
+                    } catch (Exception e) {
+                        text = "";
+                    }
+                    if (text.isEmpty()) {
+                        translateStatus = t("system_clipboard_empty");
+                    } else {
+                        translateSource = text;
+                        translateOriginal = "";
+                        translateMode = 4; // external: insert result
+                        translateResult = "";
+                        translateStatus = "";
+                    }
+                    rebuild();
+                }), new LinearLayout.LayoutParams(0, dp(48), 2f));
+        pasteRow.addView(translatePanelButton("⌫", () -> {
+            int end = sourceField.getSelectionEnd();
+            int start = sourceField.getSelectionStart();
+            if (end > start) {
+                sourceField.getText().delete(start, end);
+            } else if (end > 0) {
+                sourceField.getText().delete(end - 1, end);
+            }
+        }), new LinearLayout.LayoutParams(0, dp(48), 1f));
+        pasteRow.addView(translatePanelButton(t("translate_clear"),
+                () -> {
+                    translateSource = "";
+                    translateResult = "";
+                    rebuild();
+                }), new LinearLayout.LayoutParams(0, dp(48), 1f));
+        root.addView(pasteRow, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48)));
+        root.addView(translatePanelText(t("translate_target"), 14),
+                new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dp(36)));
+        LinearLayout targets = new LinearLayout(this);
+        targets.setOrientation(LinearLayout.HORIZONTAL);
+        String[][] langs = {{"it", "Italiano"}, {"en", "English"},
+                {"ja", "日本語"}, {"es", "Español"},
+                {"fr", "Français"}, {"de", "Deutsch"},
+                {"id", "Bahasa Indonesia"}};
+        for (String[] lang : langs) {
+            Button b = translatePanelButton(
+                    (lang[0].equals(translateTarget) ? "● " : "") + lang[1],
+                    () -> { translateTarget = lang[0]; rebuild(); });
+            b.setTextSize(12);
+            targets.addView(b, new LinearLayout.LayoutParams(
+                    0, dp(48), 1f));
+        }
+        root.addView(targets, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(48)));
+        if (translateConsentPending) {
+            root.addView(translatePanelText(
+                    t("translate_online_warning"), 15),
+                    new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT, dp(72)));
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.addView(translatePanelButton(
+                    t("translate_confirm_online"), () -> {
+                        translateGate.confirm();
+                        translateConsentPending = false;
+                        if (translateGate.consume()) runTranslate(true);
+                    }), new LinearLayout.LayoutParams(0, dp(52), 1f));
+            row.addView(translatePanelButton(t("translate_cancel"),
+                    () -> { translateConsentPending = false; rebuild(); }),
+                    new LinearLayout.LayoutParams(0, dp(52), 1f));
+            root.addView(row, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(52)));
+        } else {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.addView(translatePanelButton(t("translate_offline"),
+                    () -> runTranslate(false)),
+                    new LinearLayout.LayoutParams(0, dp(52), 1f));
+            row.addView(translatePanelButton(t("translate_online"),
+                    () -> {
+                        translateGate.requestOnline();
+                        translateConsentPending = true;
+                        rebuild();
+                    }), new LinearLayout.LayoutParams(0, dp(52), 1f));
+            root.addView(row, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(52)));
+        }
+        if (translateConsentPending && !translateSource.isEmpty()) {
+            NameMasker.Masked previewMask =
+                    NameMasker.mask(translateSource);
+            if (!previewMask.placeholderToName.isEmpty()) {
+                root.addView(translatePanelText(
+                        t("translate_masked_preview") + ": "
+                                + previewMask.text, 14),
+                        new LinearLayout.LayoutParams(
+                                LinearLayout.LayoutParams.MATCH_PARENT,
+                                dp(56)));
+            }
+        }
+        if (!translateStatus.isEmpty()) {
+            root.addView(translatePanelText(translateStatus, 15),
+                    new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT, dp(56)));
+        }
+        if (!translateResult.isEmpty()) {
+            root.addView(translatePanelText(
+                    t("translate_preview") + ": " + translateResult, 16),
+                    new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT, dp(72)));
+            root.addView(translatePanelButton(t("translate_replace"),
+                    this::replaceWithTranslation),
+                    new LinearLayout.LayoutParams(
+                            LinearLayout.LayoutParams.MATCH_PARENT, dp(52)));
+        }
+        root.addView(translatePanelButton(t("translate_close"),
+                () -> { translateOpen = false; rebuild(); }),
+                new LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT, dp(48)));
+    }
+
+    private void runTranslate(boolean online) {
+        if (translateSource.isEmpty()) {
+            translateStatus = t("translate_no_text");
+            rebuild();
+            return;
+        }
+        translateStatus = t("translate_working");
+        translateResult = "";
+        rebuild();
+        final NameMasker.Masked masked = online
+                ? NameMasker.mask(translateSource) : null;
+        TranslateEngine.Callback callback = (translated, error) ->
+                handler.post(() -> {
+                    if (translated != null && !translated.isEmpty()) {
+                        if (masked != null
+                                && !masked.placeholderToName.isEmpty()) {
+                            NameMasker.Restored restored =
+                                    NameMasker.restore(translated,
+                                            masked.placeholderToName);
+                            translateResult = restored.text;
+                            translateStatus = restored.reliable
+                                    ? t("translate_masked_done")
+                                    : t("translate_masked_fallback");
+                        } else {
+                            translateResult = translated;
+                            translateStatus = "";
+                        }
+                    } else {
+                        translateResult = "";
+                        translateStatus = t(online
+                                ? "translate_online_unavailable"
+                                : "translate_offline_unavailable");
+                    }
+                    rebuild();
+                });
+        if (online) {
+            TranslateEngine.translateOnline(masked.text,
+                    sourceLangTag(), translateTarget, callback);
+        } else {
+            TranslateEngine.translateOffline(this, translateSource,
+                    sourceLangTag(), translateTarget,
+                    r -> handler.post(r), callback);
+        }
+    }
+
+    private void replaceWithTranslation() {
+        if (translateResult.isEmpty()) return;
+        String result = translateResult;
+        String original = translateOriginal;
+        int originalLength = original.length();
+        // Consume the result first: one insertion only, no duplicate
+        // even on a double tap.
+        translateResult = "";
+        if (translateMode == 4 && noteEditing) {
+            noteEditor.insert(result);
+        } else if (translateMode == 0 || translateMode == 1) {
+            if (translateMode == 1) {
+                noteEditor.selectAll();
+            } else if (!noteEditor.hasSelection()
+                    && originalLength > 0) {
+                int end = noteEditor.cursor();
+                String noteText = noteEditor.text();
+                int found = noteText.lastIndexOf(original,
+                        Math.max(0, end - 1));
+                if (found >= 0) {
+                    noteEditor.setSelection(found,
+                            found + originalLength);
+                } else {
+                    noteEditor.setSelection(
+                            Math.max(0, end - originalLength), end);
+                }
+            }
+            noteEditor.insert(result);
+        } else if (getCurrentInputConnection() != null) {
+            InputConnection ic = getCurrentInputConnection();
+            replaceInHost(ic, original, result);
+            preview.clear();
+        }
+        translateOpen = false;
+        translateOriginal = "";
+        rebuild();
+    }
+
+    /**
+     * Removes the complete original source, then inserts the
+     * translation exactly once. Handles moved cursor, lost
+     * selection, edited preview (original tracked separately),
+     * and editors that ignore deleteSurroundingText (verified
+     * fallback with DEL key events, one per code point).
+     */
+    private void replaceInHost(InputConnection ic, String original,
+                               String result) {
+        int originalLength = original.length();
+        if (originalLength == 0) {
+            ic.commitText(result, 1);
+            return;
+        }
+        // SAFE ORDER (1.28): every deletion/fallback completes in
+        // its own batch BEFORE the translation is inserted. The
+        // commit is always the last operation; no DEL or delete
+        // is ever issued after it, so the translation cannot be
+        // deleted by a queued fallback.
+        boolean spanSelected = false;
+        try {
+            android.view.inputmethod.ExtractedText extracted =
+                    ic.getExtractedText(
+                            new android.view.inputmethod
+                                    .ExtractedTextRequest(), 0);
+            if (extracted != null && extracted.text != null) {
+                String host = extracted.text.toString();
+                int cursor = extracted.selectionStart;
+                // Repeated identical phrases: prefer the occurrence
+                // ending at the cursor, else nearest before it.
+                int found = -1;
+                if (cursor >= originalLength
+                        && host.regionMatches(
+                                cursor - originalLength, original,
+                                0, originalLength)) {
+                    found = cursor - originalLength;
+                } else {
+                    found = host.lastIndexOf(original,
+                            Math.max(0, cursor - 1));
+                    if (found < 0) found = host.indexOf(original);
+                }
+                if (found >= 0) {
+                    int base = extracted.startOffset;
+                    if (ic.setSelection(base + found,
+                            base + found + originalLength)) {
+                        CharSequence sel = ic.getSelectedText(0);
+                        spanSelected = sel != null
+                                && sel.toString().equals(original);
+                    }
+                }
+            }
+        } catch (Exception ignored) { }
+        if (!spanSelected) {
+            try {
+                CharSequence selected = ic.getSelectedText(0);
+                spanSelected = selected != null
+                        && selected.toString().equals(original);
+            } catch (Exception ignored) { }
+        }
+        if (spanSelected) {
+            // Commit replaces the verified selection. Last op.
+            ic.commitText(result, 1);
+            return;
+        }
+        // Deletion phase, separate batch, verified including
+        // partial deletion: repeat DEL only for the residue
+        // still present, all before insertion.
+        ic.beginBatchEdit();
+        try {
+            ic.deleteSurroundingText(originalLength, 0);
+        } finally {
+            ic.endBatchEdit();
+        }
+        int residue = residueLength(ic, original);
+        if (residue > 0) {
+            String tail = original.substring(
+                    originalLength - residue);
+            int delCount = tail.codePointCount(0, tail.length());
+            for (int i = 0; i < delCount; i++) {
+                ic.sendKeyEvent(new android.view.KeyEvent(
+                        android.view.KeyEvent.ACTION_DOWN,
+                        android.view.KeyEvent.KEYCODE_DEL));
+                ic.sendKeyEvent(new android.view.KeyEvent(
+                        android.view.KeyEvent.ACTION_UP,
+                        android.view.KeyEvent.KEYCODE_DEL));
+            }
+        }
+        // Insertion phase: commit is the final operation.
+        ic.commitText(result, 1);
+    }
+
+    /** Length of the original suffix still immediately before the
+     *  cursor after deletion (0 = fully removed). */
+    private int residueLength(InputConnection ic, String original) {
+        try {
+            CharSequence after = ic.getTextBeforeCursor(
+                    original.length(), 0);
+            if (after == null) return 0;
+            String text = after.toString();
+            for (int len = Math.min(text.length(),
+                    original.length()); len > 0; len--) {
+                if (text.endsWith(original.substring(
+                        original.length() - len))) {
+                    return len;
+                }
+            }
+        } catch (Exception ignored) { }
+        return 0;
+    }
+
     // ------------------------------------------------------- clipboard menu
 
     private ClipboardVault vault() {
@@ -472,7 +1071,7 @@ public final class PrivacyKeyboardService extends InputMethodService {
                                 ClipboardVault.FILE_NAME),
                         KeystoreKeys.clipboardKey());
             } catch (Exception e) {
-                clipboardStatus = "Vault non disponibile (KEYSTORE).";
+                clipboardStatus = t("vault_unavailable");
                 return null;
             }
         }
@@ -499,7 +1098,7 @@ public final class PrivacyKeyboardService extends InputMethodService {
 
     private void buildClipboardMenu() {
         TextView heading = new TextView(this);
-        heading.setText("📋  Clipboard cifrata (AES-256-GCM)");
+        heading.setText(t("clipboard_heading"));
         heading.setBackgroundColor(Color.argb(205, 24, 18, 48));
         heading.setTextColor(Color.WHITE);
         heading.setTextSize(16);
@@ -509,13 +1108,11 @@ public final class PrivacyKeyboardService extends InputMethodService {
         ClipboardVault currentVault = vault();
         if (currentVault != null && currentVault.wasCorrupted()
                 && clipboardStatus.isEmpty()) {
-            clipboardStatus = "Vault illeggibile (VAULT_CORRUPT): "
-                    + "elementi precedenti irrecuperabili; il prossimo "
-                    + "salvataggio crea un vault nuovo.";
+            clipboardStatus = t("vault_corrupt_clipboard");
         }
 
         LinearLayout actions = newRow();
-        actions.addView(menuButton("Salva testo corrente", () -> {
+        actions.addView(menuButton(t("save_current_text"), () -> {
             ClipboardVault v = vault();
             if (v == null) { rebuild(); return; }
             String text = preview.sessionTextCopy();
@@ -530,7 +1127,7 @@ public final class PrivacyKeyboardService extends InputMethodService {
             confirmClearClipboard = false;
             rebuild();
         }), new LinearLayout.LayoutParams(0, dp(52), 1f));
-        actions.addView(menuButton("Importa da clipboard di sistema", () -> {
+        actions.addView(menuButton(t("import_system_clipboard"), () -> {
             // Explicit user tap only: no monitoring, no listener, no
             // periodic reading of the system clipboard.
             ClipboardVault v = vault();
@@ -553,7 +1150,7 @@ public final class PrivacyKeyboardService extends InputMethodService {
                 text = "";
             }
             clipboardStatus = text.isEmpty()
-                    ? "Clipboard di sistema vuota o non leggibile."
+                    ? t("system_clipboard_empty")
                     : saveStatus(v, v.save(text));
             confirmClearClipboard = false;
             rebuild();
@@ -577,10 +1174,7 @@ public final class PrivacyKeyboardService extends InputMethodService {
                         : currentVault.items();
         if (items.isEmpty()) {
             TextView empty = new TextView(this);
-            empty.setText("Nessun elemento salvato. Massimo "
-                    + ClipboardVault.MAX_ITEMS + " elementi, "
-                    + ClipboardVault.MAX_CHARS_PER_ITEM
-                    + " caratteri ciascuno.");
+            empty.setText(tf("clipboard_empty", ClipboardVault.MAX_ITEMS, ClipboardVault.MAX_CHARS_PER_ITEM));
             empty.setTextColor(Color.WHITE);
             empty.setTextSize(14);
             empty.setBackgroundColor(Color.argb(175, 24, 18, 48));
@@ -599,6 +1193,7 @@ public final class PrivacyKeyboardService extends InputMethodService {
             Button insert = menuButton(label, () -> {
                 clipboardOpen = false;
                 commitRomajiIfAny();
+                // In note mode commit() routes into the note only.
                 commit(fullText);
                 clipboardStatus = "";
                 rebuild();
@@ -607,10 +1202,15 @@ public final class PrivacyKeyboardService extends InputMethodService {
             insert.setPadding(dp(12), 0, dp(8), 0);
             row.addView(insert, new LinearLayout.LayoutParams(
                     0, dp(52), 1f));
+            row.addView(menuButton("📝", () -> {
+                clipboardOpen = false;
+                openNote(-1, fullText);
+                notesStatus = t("note_from_clip_saved");
+                rebuild();
+            }), new LinearLayout.LayoutParams(dp(56), dp(52)));
             row.addView(menuButton("🗑", () -> {
                 ClipboardVault v = vault();
-                clipboardStatus = v != null && v.delete(index)
-                        ? "Elemento eliminato." : "Eliminazione non riuscita (" + v.lastError() + ").";
+                clipboardStatus = v != null && v.delete(index) ? t("item_deleted") : tf("delete_failed", v == null ? "KEYSTORE" : v.lastError());
                 confirmClearClipboard = false;
                 rebuild();
             }), new LinearLayout.LayoutParams(dp(56), dp(52)));
@@ -623,22 +1223,19 @@ public final class PrivacyKeyboardService extends InputMethodService {
 
         LinearLayout bottom = newRow();
         bottom.addView(menuButton(confirmClearClipboard
-                ? "Conferma: cancella tutti gli elementi"
-                : "Cancella tutto", () -> {
+                ? t("confirm_delete_all")
+                : t("delete_all"), () -> {
             if (!confirmClearClipboard) {
                 confirmClearClipboard = true;
-                clipboardStatus = "Tocca di nuovo per confermare la "
-                        + "cancellazione di tutti gli elementi.";
+                clipboardStatus = t("confirm_delete_all_hint");
             } else {
                 ClipboardVault v = vault();
-                clipboardStatus = v != null && v.clearAll()
-                        ? "Tutti gli elementi cancellati."
-                        : "Cancellazione non riuscita (" + v.lastError() + ").";
+                clipboardStatus = v != null && v.clearAll() ? t("all_deleted") : tf("delete_failed", v == null ? "KEYSTORE" : v.lastError());
                 confirmClearClipboard = false;
             }
             rebuild();
         }), new LinearLayout.LayoutParams(0, dp(52), 1f));
-        bottom.addView(menuButton("✕ Chiudi", () -> {
+        bottom.addView(menuButton(t("close"), () -> {
             clipboardOpen = false;
             confirmClearClipboard = false;
             clipboardStatus = "";
@@ -647,30 +1244,609 @@ public final class PrivacyKeyboardService extends InputMethodService {
         root.addView(bottom);
     }
 
-    private static String saveStatus(ClipboardVault vault,
+    private String saveStatus(ClipboardVault vault,
             ClipboardVault.SaveResult result) {
         switch (result) {
             case SAVED:
-                return "Salvato nella clipboard cifrata.";
+                return t("saved_clipboard");
             case DUPLICATE_IGNORED:
-                return "Identico all'ultimo elemento: non duplicato.";
+                return t("duplicate_ignored");
             case EMPTY:
-                return "Niente da salvare: testo corrente vuoto.";
+                return t("nothing_current");
             case TOO_LONG:
-                return "Troppo lungo: massimo "
-                        + ClipboardVault.MAX_CHARS_PER_ITEM + " caratteri.";
+                return tf("too_long_clip", ClipboardVault.MAX_CHARS_PER_ITEM);
             case FULL:
-                return "Clipboard piena: massimo " + ClipboardVault.MAX_ITEMS
-                        + " elementi, elimina qualcosa prima.";
+                return tf("clipboard_full", ClipboardVault.MAX_ITEMS);
             default:
-                return "Salvataggio non riuscito (" + vault.lastError()
-                        + ").";
+                return tf("save_failed", vault.lastError());
         }
+    }
+
+
+    // ---------------------------------------------------------- notepad
+
+    private NoteVault noteVault() {
+        if (noteVault == null) {
+            try {
+                noteVault = new NoteVault(
+                        new java.io.File(getFilesDir(), NoteVault.FILE_NAME),
+                        KeystoreKeys.clipboardKey());
+            } catch (Exception e) {
+                notesStatus = t("notes_vault_unavailable");
+                return null;
+            }
+        }
+        return noteVault;
+    }
+
+    private void openNote(int index, String initial) {
+        noteIndex = index;
+        noteEditor.open(initial);
+        noteEditing = true;
+        notesOpen = false;
+        clipboardOpen = false;
+        confirmDiscardNote = false;
+        romajiBuffer.setLength(0);
+        selectedCandidate = -1;
+    }
+
+    private void buildNotesPanel() {
+        TextView heading = new TextView(this);
+        heading.setText(t("notes_heading"));
+        heading.setBackgroundColor(Color.argb(205, 24, 18, 48));
+        heading.setTextColor(Color.WHITE);
+        heading.setTextSize(16);
+        heading.setPadding(dp(10), dp(8), dp(10), dp(8));
+        root.addView(heading);
+
+        NoteVault current = noteVault();
+        if (current != null && current.wasCorrupted()
+                && notesStatus.isEmpty()) {
+            notesStatus = t("vault_corrupt_notes");
+        }
+
+        LinearLayout actions = newRow();
+        actions.addView(menuButton(t("new_note"), () -> {
+            openNote(-1, "");
+            notesStatus = "";
+            rebuild();
+        }), new LinearLayout.LayoutParams(0, dp(52), 1f));
+        actions.addView(menuButton(t("note_from_current"), () -> {
+            String text = preview.sessionTextCopy();
+            if (text.isEmpty()) {
+                notesStatus = t("current_text_empty");
+            } else {
+                openNote(-1, text);
+                notesStatus = t("note_from_current_saved");
+            }
+            rebuild();
+        }), new LinearLayout.LayoutParams(0, dp(52), 1f));
+        root.addView(actions);
+        LinearLayout actions2 = newRow();
+        Button newFromClip = menuButton(t("new_note_from_clipboard"),
+                this::newNoteFromSystemClipboard);
+        newFromClip.setContentDescription(
+                t("new_note_from_clipboard"));
+        actions2.addView(newFromClip, new LinearLayout.LayoutParams(
+                0, dp(52), 1f));
+        root.addView(actions2);
+
+        if (!notesStatus.isEmpty()) {
+            TextView status = new TextView(this);
+            status.setText(notesStatus);
+            status.setTextColor(Color.argb(235, 180, 240, 230));
+            status.setTextSize(13);
+            status.setBackgroundColor(Color.argb(190, 20, 14, 44));
+            status.setPadding(dp(10), dp(6), dp(10), dp(6));
+            root.addView(status);
+        }
+
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        java.util.List<NoteVault.Note> notes =
+                current == null ? new ArrayList<>() : current.notes();
+        if (notes.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText(tf("notes_empty", NoteVault.MAX_NOTES, NoteVault.MAX_CHARS_PER_NOTE));
+            empty.setTextColor(Color.WHITE);
+            empty.setTextSize(14);
+            empty.setBackgroundColor(Color.argb(175, 24, 18, 48));
+            empty.setPadding(dp(10), dp(10), dp(10), dp(10));
+            list.addView(empty);
+        }
+        java.text.DateFormat format = java.text.DateFormat
+                .getDateTimeInstance(java.text.DateFormat.SHORT,
+                        java.text.DateFormat.SHORT);
+        for (int i = 0; i < notes.size(); i++) {
+            final int index = i;
+            NoteVault.Note note = notes.get(i);
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            Button open = menuButton((note.title().isEmpty() ? t("untitled_note") : note.title()) + "\n"
+                    + format.format(new java.util.Date(note.updatedAtMs)),
+                    () -> {
+                        openNote(index, note.text);
+                        notesStatus = "";
+                        rebuild();
+                    });
+            open.setGravity(Gravity.CENTER_VERTICAL | Gravity.START);
+            open.setPadding(dp(12), 0, dp(8), 0);
+            row.addView(open, new LinearLayout.LayoutParams(
+                    0, dp(56), 1f));
+            Button edit = menuButton(t("edit_note"), () -> {
+                openNote(index, note.text);
+                notesStatus = t("edit_note_hint");
+                rebuild();
+            });
+            edit.setContentDescription(t("edit_note"));
+            row.addView(edit, new LinearLayout.LayoutParams(
+                    dp(104), dp(56)));
+            row.addView(menuButton(confirmDeleteNote == index
+                    ? t("confirm") : "🗑", () -> {
+                if (confirmDeleteNote != index) {
+                    confirmDeleteNote = index;
+                    notesStatus = t("confirm_delete_note_hint");
+                } else {
+                    NoteVault v = noteVault();
+                    notesStatus = v != null && v.delete(index)
+                            ? t("note_deleted")
+                            : tf("delete_failed", v == null ? "KEYSTORE" : v.lastError());
+                    confirmDeleteNote = -1;
+                }
+                rebuild();
+            }), new LinearLayout.LayoutParams(dp(72), dp(56)));
+            list.addView(row);
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(list);
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(208)));
+
+        LinearLayout bottom = newRow();
+        bottom.addView(menuButton(t("close"), () -> {
+            notesOpen = false;
+            notesStatus = "";
+            confirmDeleteNote = -1;
+            rebuild();
+        }), new LinearLayout.LayoutParams(0, dp(52), 1f));
+        root.addView(bottom);
+    }
+
+    private void buildNoteEditorPanel() {
+        TextView heading = new TextView(this);
+        heading.setText(t("notepad_heading") + (noteEditor.dirty() ? "  " + t("unsaved_changes") : ""));
+        heading.setBackgroundColor(Color.argb(235, 0, 90, 80));
+        heading.setTextColor(Color.WHITE);
+        heading.setTextSize(15);
+        heading.setPadding(dp(10), dp(5), dp(10), dp(5));
+        root.addView(heading);
+
+        noteView = new TextView(this);
+        noteView.setTextColor(Color.WHITE);
+        noteView.setTextSize(16);
+        noteView.setBackgroundColor(Color.argb(200, 16, 12, 38));
+        noteView.setPadding(dp(12), dp(10), dp(12), dp(10));
+        noteView.setTextIsSelectable(false);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(noteView);
+        root.addView(scroll, new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(104)));
+        noteView.setOnTouchListener((view, event) -> {
+            if (sensitiveField || !noteEditing) {
+                return false;
+            }
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN: {
+                    noteDownX = event.getX();
+                    noteDownY = event.getY();
+                    noteSelecting = false;
+                    final int offset = noteOffsetFor(event);
+                    noteLongPress = () -> {
+                        commitRomajiIfAny();
+                        noteEditor.selectWordAt(offset);
+                        noteSelectionAnchor =
+                                noteEditor.selectionStart();
+                        noteSelecting = true;
+                        if (view.getParent() != null) {
+                            view.getParent()
+                                    .requestDisallowInterceptTouchEvent(true);
+                        }
+                        refreshNoteView();
+                    };
+                    noteTouchHandler.postDelayed(noteLongPress, 350);
+                    return true;
+                }
+                case MotionEvent.ACTION_MOVE: {
+                    if (noteSelecting) {
+                        // Drag extends/reduces, inversion included.
+                        noteEditor.setSelection(noteSelectionAnchor,
+                                noteOffsetFor(event));
+                        refreshNoteView();
+                        return true;
+                    }
+                    if (Math.abs(event.getY() - noteDownY) > dp(12)
+                            || Math.abs(event.getX() - noteDownX) > dp(12)) {
+                        cancelNoteLongPress();
+                    }
+                    return false;
+                }
+                case MotionEvent.ACTION_UP: {
+                    boolean wasSelecting = noteSelecting;
+                    cancelNoteLongPress();
+                    noteSelecting = false;
+                    noteTouchX = event.getX();
+                    noteTouchY = event.getY();
+                    if (wasSelecting) {
+                        rebuild();
+                        if (noteEditor.hasSelection()) {
+                            showSelectionPopup();
+                        }
+                    } else if (Math.abs(event.getY() - noteDownY) <= dp(12)
+                            && Math.abs(event.getX() - noteDownX) <= dp(12)) {
+                        commitRomajiIfAny();
+                        noteEditor.setCursor(noteOffsetFor(event));
+                        rebuild();
+                    }
+                    return true;
+                }
+                case MotionEvent.ACTION_CANCEL: {
+                    cancelNoteLongPress();
+                    noteSelecting = false;
+                    return true;
+                }
+                default:
+                    return false;
+            }
+        });
+        refreshNoteView();
+
+        if (!notesStatus.isEmpty()) {
+            TextView status = new TextView(this);
+            status.setText(notesStatus);
+            status.setTextColor(Color.argb(235, 180, 240, 230));
+            status.setTextSize(13);
+            status.setBackgroundColor(Color.argb(190, 20, 14, 44));
+            status.setPadding(dp(10), dp(6), dp(10), dp(6));
+            root.addView(status);
+        }
+
+        if (noteEditor.hasSelection()) {
+            // Compact: selection row + one actions row, all visible
+            // without scrolling, Salva come clip included.
+            LinearLayout context = newRow();
+            context.addView(menuButton(t("insert_selection"),
+                    () -> insertNote(true)),
+                    new LinearLayout.LayoutParams(0, dp(48), 1f));
+            context.addView(menuButton(t("save_as_clip"), () -> {
+                ClipboardVault v = vault();
+                notesStatus = v == null
+                        ? t("vault_unavailable")
+                        : saveStatus(v, v.save(noteEditor.selectedText()));
+                rebuild();
+            }), new LinearLayout.LayoutParams(0, dp(48), 1f));
+            root.addView(context);
+            LinearLayout actions = newRow();
+            actions.addView(menuButton(t("save"), this::saveNote),
+                    new LinearLayout.LayoutParams(0, dp(48), 1f));
+            actions.addView(menuButton(t("insert_note"),
+                    () -> insertNote(false)),
+                    new LinearLayout.LayoutParams(0, dp(48), 1f));
+            actions.addView(discardButton(),
+                    new LinearLayout.LayoutParams(0, dp(48), 1f));
+            root.addView(actions);
+        } else {
+            LinearLayout row1 = newRow();
+            Button paste = menuButton(t("paste_clipboard"),
+                    this::pasteSystemClipboardIntoNote);
+            paste.setContentDescription(t("paste_clipboard"));
+            row1.addView(paste, new LinearLayout.LayoutParams(
+                    0, dp(48), 1f));
+            row1.addView(menuButton(t("save"), this::saveNote),
+                    new LinearLayout.LayoutParams(0, dp(48), 1f));
+            root.addView(row1);
+            LinearLayout row2 = newRow();
+            row2.addView(menuButton(t("insert_note"),
+                    () -> insertNote(false)),
+                    new LinearLayout.LayoutParams(0, dp(48), 1f));
+            row2.addView(discardButton(),
+                    new LinearLayout.LayoutParams(0, dp(48), 1f));
+            root.addView(row2);
+        }
+    }
+
+    private Button discardButton() {
+        return menuButton(confirmDiscardNote
+                ? t("confirm_discard") : t("discard_close"), () -> {
+            if (noteEditor.dirty() && !confirmDiscardNote) {
+                confirmDiscardNote = true;
+                notesStatus = t("unsaved_discard_hint");
+                rebuild();
+                return;
+            }
+            noteEditing = false;
+            noteIndex = -1;
+            confirmDiscardNote = false;
+            notesStatus = "";
+            notesOpen = true;
+            rebuild();
+        });
+    }
+
+    /**
+     * Read the system clipboard ONLY on this explicit tap: no automatic
+     * reading, no monitoring, no listener. Returns null for empty or
+     * non-textual clips.
+     */
+    private String readSystemClipboardText() {
+        try {
+            ClipboardManager manager = (ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            if (manager == null || !manager.hasPrimaryClip()) {
+                return null;
+            }
+            ClipData clip = manager.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) {
+                return null;
+            }
+            CharSequence text = clip.getItemAt(0).getText();
+            if (text == null) {
+                // Non-textual clip (image, uri, intent): do not coerce.
+                return null;
+            }
+            return text.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void pasteSystemClipboardIntoNote() {
+        if (sensitiveField || !noteEditing) {
+            return;
+        }
+        commitRomajiIfAny();
+        String clipText = readSystemClipboardText();
+        int selected = noteEditor.hasSelection()
+                ? noteEditor.selectedText().length() : 0;
+        PasteDecider.Result result = PasteDecider.decide(clipText,
+                noteEditor.text().length(), selected,
+                NoteVault.MAX_CHARS_PER_NOTE);
+        switch (result) {
+            case EMPTY:
+                notesStatus = t("clipboard_empty_nothing");
+                break;
+            case TOO_LONG:
+                notesStatus = tf("clipboard_too_long_note", NoteVault.MAX_CHARS_PER_NOTE);
+                break;
+            default:
+                // Exact text preserved: messages, links, line breaks.
+                noteEditor.insert(clipText);
+                confirmDiscardNote = false;
+                notesStatus = t("pasted_into_note");
+                break;
+        }
+        rebuild();
+    }
+
+    private void newNoteFromSystemClipboard() {
+        if (sensitiveField) {
+            return;
+        }
+        String clipText = readSystemClipboardText();
+        PasteDecider.Result result = PasteDecider.decide(clipText, 0, 0,
+                NoteVault.MAX_CHARS_PER_NOTE);
+        switch (result) {
+            case EMPTY:
+                notesStatus = t("clipboard_empty_no_note");
+                rebuild();
+                break;
+            case TOO_LONG:
+                notesStatus = tf("clipboard_too_long_max", NoteVault.MAX_CHARS_PER_NOTE);
+                rebuild();
+                break;
+            default:
+                openNote(-1, clipText);
+                noteEditor.markDirty();
+                notesStatus = t("note_from_clipboard_check");
+                rebuild();
+                break;
+        }
+    }
+
+    private void dismissSelectionPopup() {
+        if (selectionPopup != null) {
+            selectionPopup.dismiss();
+            selectionPopup = null;
+        }
+    }
+
+    /**
+     * Small floating Copy/Paste/Cut window anchored near the touch
+     * point, clamped inside the keyboard width and placed above the
+     * selection when possible so it does not cover the selected text.
+     */
+    private void showSelectionPopup() {
+        if (sensitiveField || !noteEditing
+                || !noteEditor.hasSelection() || root == null) {
+            return;
+        }
+        dismissSelectionPopup();
+        LinearLayout bar = new LinearLayout(this);
+        bar.setOrientation(LinearLayout.HORIZONTAL);
+        bar.setBackgroundColor(Color.argb(245, 24, 18, 48));
+        bar.setPadding(dp(4), dp(4), dp(4), dp(4));
+        bar.addView(menuButton(t("copy"), () -> {
+            copySelectionToSystemClipboard(false);
+        }), new LinearLayout.LayoutParams(dp(84), dp(48)));
+        bar.addView(menuButton(t("paste"), () -> {
+            dismissSelectionPopup();
+            pasteSystemClipboardIntoNote();
+        }), new LinearLayout.LayoutParams(dp(84), dp(48)));
+        bar.addView(menuButton(t("cut"), () -> {
+            copySelectionToSystemClipboard(true);
+        }), new LinearLayout.LayoutParams(dp(84), dp(48)));
+        selectionPopup = new PopupWindow(bar,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT, false);
+        selectionPopup.setOutsideTouchable(true);
+        selectionPopup.setClippingEnabled(true);
+        // Anchor-relative coordinates only: raw screen coordinates
+        // double-count the IME window offset in showAtLocation and
+        // dropped the popup over the keys (1.12 bug).
+        int popupWidth = dp(260);
+        int popupHeight = dp(56);
+        int anchorWidth = noteView.getWidth() > 0
+                ? noteView.getWidth() : root.getWidth();
+        int anchorHeight = noteView.getHeight();
+        int xOffset = PopupPlacement.xOffset(
+                (int) noteTouchX, popupWidth, anchorWidth);
+        int yOffset = PopupPlacement.yOffset(
+                (int) noteTouchY, popupHeight, anchorHeight, dp(8));
+        selectionPopup.showAsDropDown(noteView, xOffset, yOffset);
+    }
+
+    private void copySelectionToSystemClipboard(boolean cut) {
+        dismissSelectionPopup();
+        if (sensitiveField || !noteEditor.hasSelection()) {
+            return;
+        }
+        try {
+            ClipboardManager manager = (ClipboardManager)
+                    getSystemService(Context.CLIPBOARD_SERVICE);
+            if (manager == null) {
+                notesStatus = t("copy_failed");
+                rebuild();
+                return;
+            }
+            // Write system clipboard only on this explicit tap.
+            manager.setPrimaryClip(ClipData.newPlainText(
+                    "nota", noteEditor.selectedText()));
+            if (cut) {
+                noteEditor.backspace();
+                notesStatus = t("selection_cut");
+            } else {
+                notesStatus = t("selection_copied");
+            }
+        } catch (Exception e) {
+            notesStatus = t("copy_failed");
+        }
+        rebuild();
+    }
+
+    private void cancelNoteLongPress() {
+        if (noteLongPress != null) {
+            noteTouchHandler.removeCallbacks(noteLongPress);
+            noteLongPress = null;
+        }
+    }
+
+    /** Map a touch point in the note view to a text offset. */
+    private int noteOffsetFor(MotionEvent event) {
+        if (noteView == null || noteView.getLayout() == null) {
+            return noteEditor.cursor();
+        }
+        Layout layout = noteView.getLayout();
+        int x = (int) event.getX() - noteView.getPaddingLeft();
+        int y = (int) event.getY() - noteView.getPaddingTop();
+        int line = layout.getLineForVertical(Math.max(0, y));
+        int offset = layout.getOffsetForHorizontal(line, x);
+        // Display inserts a cursor marker when there is no selection;
+        // map back to raw text offsets.
+        if (!noteEditor.hasSelection() && offset > noteEditor.cursor()) {
+            offset--;
+        }
+        return Math.max(0,
+                Math.min(offset, noteEditor.text().length()));
+    }
+
+    private void refreshNoteView() {
+        if (noteView == null) {
+            return;
+        }
+        String composition = "";
+        if (romajiBuffer.length() > 0) {
+            composition = (selectedCandidate >= 0
+                    && selectedCandidate < currentCandidates.size())
+                    ? currentCandidates.get(selectedCandidate)
+                    : RomajiConverter.convert(romajiBuffer.toString());
+        }
+        String shown = noteEditor.display(composition);
+        if (shown.isEmpty() || "▏".equals(shown)) {
+            noteView.setText(t("write_note_hint"));
+            return;
+        }
+        if (noteEditor.hasSelection()) {
+            SpannableString highlighted = new SpannableString(shown);
+            highlighted.setSpan(new BackgroundColorSpan(
+                    Color.argb(220, 0, 121, 107)),
+                    noteEditor.selectionStart(),
+                    noteEditor.selectionEnd(),
+                    Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+            noteView.setText(highlighted);
+        } else {
+            noteView.setText(shown);
+        }
+    }
+
+    private void saveNote() {
+        commitRomajiIfAny();
+        NoteVault v = noteVault();
+        if (v == null) {
+            rebuild();
+            return;
+        }
+        NoteVault.SaveResult result = v.save(noteIndex, noteEditor.text());
+        switch (result) {
+            case SAVED:
+                noteEditor.markSaved();
+                noteIndex = 0;
+                confirmDiscardNote = false;
+                notesStatus = t("note_saved");
+                break;
+            case EMPTY:
+                notesStatus = t("note_empty");
+                break;
+            case TOO_LONG:
+                notesStatus = tf("note_too_long", NoteVault.MAX_CHARS_PER_NOTE);
+                break;
+            case FULL:
+                notesStatus = tf("notepad_full", NoteVault.MAX_NOTES);
+                break;
+            default:
+                notesStatus = tf("save_failed", v.lastError());
+                break;
+        }
+        rebuild();
+    }
+
+    /** Explicit insert into the host field; never sends automatically. */
+    private void insertNote(boolean selectionOnly) {
+        commitRomajiIfAny();
+        String text = selectionOnly
+                ? noteEditor.selectedText() : noteEditor.text();
+        if (text.isEmpty()) {
+            notesStatus = selectionOnly
+                    ? t("no_selection")
+                    : t("note_empty_insert");
+            rebuild();
+            return;
+        }
+        InputConnection ic = getCurrentInputConnection();
+        if (ic == null || sensitiveField) {
+            notesStatus = t("host_unavailable");
+            rebuild();
+            return;
+        }
+        ic.commitText(text, 1);
+        // Preview cleared: inserted text was not typed in this session.
+        preview.reset(sensitiveField);
+        updatePreviewBar();
+        notesStatus = t("inserted_no_send");
+        rebuild();
     }
 
     private void buildLanguageSelector() {
         TextView heading = new TextView(this);
-        heading.setText("🌐  Lingua / Language / 言語");
+        heading.setText(t("language_heading"));
         heading.setBackgroundColor(Color.argb(190, 24, 18, 48));
         heading.setTextColor(Color.WHITE);
         heading.setTextSize(17);
@@ -681,9 +1857,10 @@ public final class PrivacyKeyboardService extends InputMethodService {
         addLanguageOption(Language.ENGLISH, "English");
         addLanguageOption(Language.JAPANESE_ROMAJI, "日本語 romaji");
         addLanguageOption(Language.JAPANESE_KANA, "日本語 かな");
+        addLanguageOption(Language.INDONESIAN, "Bahasa Indonesia");
 
         LinearLayout row = newRow();
-        row.addView(makeKey(KeyKind.CLOSE_SELECTOR, "✕  Chiudi / Close", 1f, null));
+        row.addView(makeKey(KeyKind.CLOSE_SELECTOR, t("close"), 1f, null));
         root.addView(row);
     }
 
@@ -806,31 +1983,31 @@ public final class PrivacyKeyboardService extends InputMethodService {
 
     private void buildEditingBar() {
         LinearLayout row1 = newRow();
-        row1.addView(editButton("◀", "Cursore sinistra / Cursor left",
+        row1.addView(editButton("◀", t("cursor_left"),
                 () -> editKey(KeyEvent.KEYCODE_DPAD_LEFT)));
-        row1.addView(editButton("▶", "Cursore destra / Cursor right",
+        row1.addView(editButton("▶", t("cursor_right"),
                 () -> editKey(KeyEvent.KEYCODE_DPAD_RIGHT)));
-        row1.addView(editButton("⇤", "Inizio / Start",
+        row1.addView(editButton("⇤", t("start"),
                 () -> editKey(KeyEvent.KEYCODE_MOVE_HOME)));
-        row1.addView(editButton("⇥", "Fine / End",
+        row1.addView(editButton("⇥", t("end"),
                 () -> editKey(KeyEvent.KEYCODE_MOVE_END)));
         row1.addView(editButton("Tab", "Tab",
                 () -> editKey(KeyEvent.KEYCODE_TAB)));
-        row1.addView(editButton("⌦", "Cancella avanti / Delete forward",
+        row1.addView(editButton("⌦", t("delete_forward"),
                 () -> editKey(KeyEvent.KEYCODE_FORWARD_DEL)));
-        row1.addView(editButton("⌫ parola", "Cancella parola / Delete word",
+        row1.addView(editButton(t("delete_word_label"), t("delete_word"),
                 this::deleteWord));
         root.addView(row1);
         LinearLayout row2 = newRow();
-        row2.addView(editButton("Seleziona", "Seleziona tutto / Select all",
+        row2.addView(editButton(t("select_label"), t("select_all"),
                 () -> editContextAction(android.R.id.selectAll)));
-        row2.addView(editButton("Copia", "Copia / Copy",
+        row2.addView(editButton(t("copy"), t("copy"),
                 () -> editContextAction(android.R.id.copy)));
-        row2.addView(editButton("Taglia", "Taglia / Cut",
+        row2.addView(editButton(t("cut"), t("cut"),
                 () -> editContextAction(android.R.id.cut)));
-        row2.addView(editButton("Incolla", "Incolla / Paste",
+        row2.addView(editButton(t("paste"), t("paste"),
                 () -> editContextAction(android.R.id.paste)));
-        row2.addView(editButton("⌄ Nascondi", "Nascondi tastiera / Hide keyboard",
+        row2.addView(editButton(t("hide_label"), t("hide_keyboard"),
                 () -> requestHideSelf(0)));
         root.addView(row2);
     }
@@ -872,6 +2049,32 @@ public final class PrivacyKeyboardService extends InputMethodService {
 
     private void editKey(int keyCode) {
         commitRomajiIfAny();
+        if (noteEditing && !sensitiveField) {
+            switch (keyCode) {
+                case KeyEvent.KEYCODE_DPAD_LEFT:
+                    noteEditor.moveLeft();
+                    break;
+                case KeyEvent.KEYCODE_DPAD_RIGHT:
+                    noteEditor.moveRight();
+                    break;
+                case KeyEvent.KEYCODE_MOVE_HOME:
+                    noteEditor.moveHome();
+                    break;
+                case KeyEvent.KEYCODE_MOVE_END:
+                    noteEditor.moveEnd();
+                    break;
+                case KeyEvent.KEYCODE_TAB:
+                    noteEditor.insert("\t");
+                    break;
+                case KeyEvent.KEYCODE_FORWARD_DEL:
+                    noteEditor.deleteForward();
+                    break;
+                default:
+                    break;
+            }
+            refreshNoteView();
+            return;
+        }
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) {
             return;
@@ -883,6 +2086,28 @@ public final class PrivacyKeyboardService extends InputMethodService {
 
     private void editContextAction(int actionId) {
         commitRomajiIfAny();
+        if (noteEditing && !sensitiveField) {
+            if (actionId == android.R.id.selectAll) {
+                noteEditor.selectAll();
+                refreshNoteView();
+            } else if (actionId == android.R.id.copy
+                    || actionId == android.R.id.cut) {
+                ClipboardVault v = vault();
+                String text = noteEditor.hasSelection()
+                        ? noteEditor.selectedText() : noteEditor.text();
+                notesStatus = v == null
+                        ? t("vault_unavailable")
+                        : saveStatus(v, v.save(text));
+                if (actionId == android.R.id.cut
+                        && noteEditor.hasSelection()) {
+                    noteEditor.backspace();
+                }
+                rebuild();
+            } else if (actionId == android.R.id.paste) {
+                pasteSystemClipboardIntoNote();
+            }
+            return;
+        }
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) {
             return;
@@ -893,6 +2118,12 @@ public final class PrivacyKeyboardService extends InputMethodService {
     }
 
     private void deleteWord() {
+        if (noteEditing && !sensitiveField
+                && romajiBuffer.length() == 0) {
+            noteEditor.deleteWord();
+            refreshNoteView();
+            return;
+        }
         if (romajiBuffer.length() > 0) {
             romajiBuffer.setLength(0);
             selectedCandidate = -1;
@@ -971,6 +2202,8 @@ public final class PrivacyKeyboardService extends InputMethodService {
                 return "IT";
             case ENGLISH:
                 return "EN";
+            case INDONESIAN:
+                return "ID";
             case JAPANESE_ROMAJI:
                 return "日本語";
             default:
@@ -981,9 +2214,11 @@ public final class PrivacyKeyboardService extends InputMethodService {
     private String spaceLabel() {
         switch (language) {
             case ITALIAN:
-                return "Italiano";
+                return t("space_italian");
             case ENGLISH:
-                return "English";
+                return t("space_english");
+            case INDONESIAN:
+                return "Bahasa Indonesia";
             case JAPANESE_ROMAJI:
                 return "日本語 · romaji";
             default:
@@ -1021,24 +2256,24 @@ public final class PrivacyKeyboardService extends InputMethodService {
         return button;
     }
 
-    private static String contentDescriptionFor(KeyKind kind, String value) {
+    private String contentDescriptionFor(KeyKind kind, String value) {
         switch (kind) {
             case SHIFT:
-                return "Maiuscole / Shift";
+                return t("shift");
             case BACKSPACE:
-                return "Cancella / Backspace";
+                return t("backspace");
             case LANGUAGE:
-                return "Lingua / Language";
+                return t("language");
             case SYMBOLS:
-                return "Simboli o lettere / Symbols or letters";
+                return t("symbols_or_letters");
             case SYMBOLS_PAGE_2:
-                return "Altri simboli / More symbols";
+                return t("more_symbols");
             case SPACE:
-                return "Spazio / Space";
+                return t("space");
             case ENTER:
-                return "Invio a capo / Enter";
+                return t("enter");
             case JAPANESE_PAGE:
-                return "Romaji o kana / Romaji or kana";
+                return t("romaji_or_kana");
             case DAKUTEN:
                 return "Dakuten";
             case HANDAKUTEN:
@@ -1072,7 +2307,8 @@ public final class PrivacyKeyboardService extends InputMethodService {
             alternatives = KANA_ALTERNATIVES.get(base);
         } else if (!symbols
                 && (language == Language.ITALIAN
-                || language == Language.ENGLISH)
+                || language == Language.ENGLISH
+                        || language == Language.INDONESIAN)
                 && Character.isLetter(base)) {
             alternatives = ALTERNATIVES.get(Character.toLowerCase(base));
         }
@@ -1333,7 +2569,10 @@ public final class PrivacyKeyboardService extends InputMethodService {
                 break;
             case LANGUAGE_OPTION:
                 commitRomajiIfAny();
+                notesStatus = "";
+                clipboardStatus = "";
                 language = binding.option;
+                saveLanguagePreference();
                 symbols = false;
                 symbolsPage2 = false;
                 shift = false;
@@ -1367,6 +2606,7 @@ public final class PrivacyKeyboardService extends InputMethodService {
                 language = language == Language.JAPANESE_ROMAJI
                         ? Language.JAPANESE_KANA
                         : Language.JAPANESE_ROMAJI;
+                saveLanguagePreference();
                 symbols = false;
                 symbolsPage2 = false;
                 rebuild();
@@ -1446,15 +2686,7 @@ public final class PrivacyKeyboardService extends InputMethodService {
     }
 
     private String sendLabel() {
-        switch (language) {
-            case ENGLISH:
-                return "➤ Send";
-            case JAPANESE_ROMAJI:
-            case JAPANESE_KANA:
-                return "➤ 送信";
-            default:
-                return "➤ Invia";
-        }
+        return t("send");
     }
 
     /**
@@ -1465,6 +2697,12 @@ public final class PrivacyKeyboardService extends InputMethodService {
      * send; on newline fallback it stays, with the newline visible.
      */
     private void onSend() {
+        if (noteEditing) {
+            // Never send the host field while editing a note.
+            notesStatus = t("send_disabled_note");
+            rebuild();
+            return;
+        }
         long now = System.currentTimeMillis();
         if (now - lastSendMs < 350) {
             return;
@@ -1507,6 +2745,10 @@ public final class PrivacyKeyboardService extends InputMethodService {
             commitRomajiIfAny();
             return;
         }
+        if (noteEditing && !sensitiveField) {
+            commit("\n");
+            return;
+        }
         InputConnection ic = getCurrentInputConnection();
         EditorInfo info = getCurrentInputEditorInfo();
         if (ic == null) {
@@ -1534,6 +2776,11 @@ public final class PrivacyKeyboardService extends InputMethodService {
             romajiBuffer.deleteCharAt(romajiBuffer.length() - 1);
             selectedCandidate = -1;
             updateComposing();
+            return;
+        }
+        if (noteEditing && !sensitiveField) {
+            noteEditor.backspace();
+            refreshNoteView();
             return;
         }
         InputConnection ic = getCurrentInputConnection();
@@ -1574,6 +2821,14 @@ public final class PrivacyKeyboardService extends InputMethodService {
         if (sensitiveField) {
             return;
         }
+        if (noteEditing) {
+            Character voiced = map.get(noteEditor.charBeforeCursor());
+            if (voiced != null
+                    && noteEditor.replaceBeforeCursor(voiced)) {
+                refreshNoteView();
+            }
+            return;
+        }
         InputConnection ic = getCurrentInputConnection();
         if (ic == null) {
             return;
@@ -1593,6 +2848,11 @@ public final class PrivacyKeyboardService extends InputMethodService {
     // ------------------------------------------------------------ composing
 
     private void updateComposing() {
+        if (noteEditing && !sensitiveField) {
+            refreshNoteView();
+            refreshCandidateBar();
+            return;
+        }
         InputConnection ic = getCurrentInputConnection();
         if (ic == null || sensitiveField) {
             return;
@@ -1635,7 +2895,7 @@ public final class PrivacyKeyboardService extends InputMethodService {
         candidateBar.removeAllViews();
         if (romajiBuffer.length() == 0) {
             TextView hint = new TextView(this);
-            hint.setText("romaji → hiragana/kanji · spazio: candidato · invio: conferma");
+            hint.setText(t("romaji_hint"));
             hint.setTextColor(Color.argb(220, 255, 255, 255));
             hint.setTextSize(14);
             hint.setGravity(Gravity.CENTER_VERTICAL);
@@ -1682,6 +2942,13 @@ public final class PrivacyKeyboardService extends InputMethodService {
     }
 
     private void commit(String text) {
+        if (noteEditing && !sensitiveField) {
+            // Isolated routing: keys write only into the note.
+            noteEditor.insert(text);
+            confirmDiscardNote = false;
+            refreshNoteView();
+            return;
+        }
         InputConnection ic = getCurrentInputConnection();
         if (ic != null) {
             ic.commitText(text, 1);
@@ -1701,7 +2968,10 @@ public final class PrivacyKeyboardService extends InputMethodService {
                     ? currentCandidates.get(selectedCandidate)
                     : RomajiConverter.convert(romajiBuffer.toString());
         }
-        previewBar.setText(preview.display(composition));
+        previewBar.setText(noteEditing
+                ? "📝 " + t("notepad")
+                + (noteEditor.dirty() ? " •" : "")
+                : preview.display(composition, t("protected_field")));
     }
 
     private int dp(int value) {

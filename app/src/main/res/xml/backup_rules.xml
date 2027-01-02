@@ -2,4 +2,6 @@
 <full-backup-content>
     <exclude domain="file" path="clipboard-vault.bin" />
     <exclude domain="file" path="clipboard-vault.bin.tmp" />
+        <exclude domain="file" path="notes-vault.bin" />
+        <exclude domain="file" path="notes-vault.bin.tmp" />
 </full-backup-content>

@@ -1,0 +1,30 @@
+# golden corpus v1 - CR&P Keyboard name masking
+# columns: version<TAB>input<TAB>expected masked
+1.21	Mario Rossi incontra Lucia Bianchi e Mario Rossi ride.	[[NOME_1]] incontra [[NOME_2]] e [[NOME_1]] ride.
+1.21	Mario va a Roma. Poi saluta Mario.	[[NOME_1]] va a [[NOME_2]]. Poi saluta [[NOME_1]].
+1.21	Oggi è Lunedì e I go home. Domani piove.	Oggi è Lunedì e I go home. Domani piove.
+1.21	Mario incontra Lucia.	[[NOME_1]] incontra [[NOME_2]].
+1.22	José incontra Zoë e hiroshi e Fatima.	[[NOME_1]] incontra [[NOME_2]] e [[NOME_3]] e [[NOME_4]].
+1.22	kwame e chidi parlano con sipho.	[[NOME_1]] e [[NOME_2]] parlano con [[NOME_3]].
+1.22	la grace e la hope restano, Grace arriva.	la grace e la hope restano, [[NOME_1]] arriva.
+1.22	Lunedì a Gennaio piove. Oggi sole.	Lunedì a Gennaio piove. Oggi sole.
+1.23	Il signor Bianchi arriva domani.	Il signor [[NOME_1]] arriva domani.
+1.23	Scrivo a grace per il progetto.	Scrivo a [[NOME_1]] per il progetto.
+1.23	Mr. Smith meets Dr. Jones.	Mr. [[NOME_1]] meets Dr. [[NOME_2]].
+1.23	Zorblax incontra Mario.	[[NOME_1]] incontra [[NOME_2]].
+1.23	Lei chiama alessandro stasera.	Lei chiama [[NOME_1]] stasera.
+1.23	She called will yesterday.	She called [[NOME_1]] yesterday.
+1.23	Il cane corre nel parco.	Il cane corre nel parco.
+1.23	The dog runs in the park.	The dog runs in the park.
+1.23	Parlo con il dottor Verdi e la professoressa Neri.	Parlo con il dottor [[NOME_1]] e la professoressa [[NOME_2]].
+1.23	This is for hope and grace.	This is for [[NOME_1]] and [[NOME_2]].
+1.24	Cane corre nel parco.	Cane corre nel parco.
+1.24	Dog runs in the park.	Dog runs in the park.
+1.24	Casa è grande e Sole splende.	Casa è grande e Sole splende.
+1.24	Sole splende oggi.	Sole splende oggi.
+1.24	Cat sleeps and Bird sings.	Cat sleeps and Bird sings.
+1.24	Gatto dorme e Uccello canta.	Gatto dorme e Uccello canta.
+1.25	Il signor Casa arriva domani.	Il signor [[NOME_1]] arriva domani.
+1.25	Mr House meets Mario Casa.	Mr [[NOME_1]] meets [[NOME_2]].
+1.25	Scrivo a Casa per il progetto.	Scrivo a [[NOME_1]] per il progetto.
+1.25	Casa è grande.	Casa è grande.

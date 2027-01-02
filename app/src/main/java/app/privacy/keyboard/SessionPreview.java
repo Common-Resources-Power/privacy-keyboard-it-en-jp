@@ -11,7 +11,6 @@ final class SessionPreview {
 
     static final int MAX_KEPT_CHARS = 2000;
     static final int MAX_DISPLAY_CHARS = 64;
-    static final String PROTECTED_LABEL = "🔒 Campo protetto";
 
     private final StringBuilder sessionText = new StringBuilder();
     private boolean sensitive;
@@ -69,9 +68,9 @@ final class SessionPreview {
      * recent part always visible and the start truncated with an ellipsis
      * when long. Newlines render as a return symbol.
      */
-    String display(String composition) {
+    String display(String composition, String protectedLabel) {
         if (sensitive) {
-            return PROTECTED_LABEL;
+            return protectedLabel;
         }
         StringBuilder out = new StringBuilder(sessionText);
         if (composition != null && !composition.isEmpty()) {

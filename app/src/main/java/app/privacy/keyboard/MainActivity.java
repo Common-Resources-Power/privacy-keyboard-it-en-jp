@@ -16,7 +16,7 @@ import android.widget.TextView;
 /**
  * Setup and local test screen.
  *
- * This activity stores nothing. The two test fields exist only so the user
+ * Language choice is read from shared preferences. The two test fields exist only so the user
  * can try the keyboard, including in a password field, without leaving the app.
  */
 public final class MainActivity extends Activity {
@@ -31,36 +31,25 @@ public final class MainActivity extends Activity {
         root.setPadding(pad, pad, pad, pad);
 
         TextView title = new TextView(this);
-        title.setText("Privacy Keyboard");
+        title.setText("CR&P Keyboard");
         title.setTextSize(26);
         root.addView(title, matchWrap());
 
+        Strings.Lang lang = resolveLanguage();
+
         TextView body = new TextView(this);
         body.setTextSize(16);
-        body.setText(
-                "Tastiera privacy-first: nessun permesso, nessuna rete, nessun account, "
-                        + "nessuna analitica, nessun suggerimento e nessun apprendimento. "
-                        + "Il testo digitato non viene salvato.\n\n"
-                        + "Lingue: italiano, inglese e giapponese. Il giapponese offre "
-                        + "romaji con conversione locale in hiragana (senza conversione "
-                        + "in kanji) e una pagina kana diretta; con Maiusc la pagina kana "
-                        + "scrive in katakana.\n\n"
-                        + "Privacy-first keyboard: no permissions, no network, no account, "
-                        + "no analytics, no suggestions and no learning. Typed text is "
-                        + "never stored.\n\n"
-                        + "1. Abilita la tastiera nelle impostazioni / Enable the keyboard.\n"
-                        + "2. Selezionala come tastiera corrente / Select it as current keyboard.\n"
-                        + "3. Provala nei campi qui sotto / Try it below.");
+        body.setText(Strings.get(lang, "main_body"));
         root.addView(body, matchWrap());
 
         Button enable = new Button(this);
-        enable.setText("1 · Abilita / Enable");
+        enable.setText(Strings.get(lang, "main_enable"));
         enable.setOnClickListener(v ->
                 startActivity(new Intent(Settings.ACTION_INPUT_METHOD_SETTINGS)));
         root.addView(enable, matchWrap());
 
         Button choose = new Button(this);
-        choose.setText("2 · Seleziona / Select keyboard");
+        choose.setText(Strings.get(lang, "main_choose"));
         choose.setOnClickListener(v -> {
             InputMethodManager imm =
                     (InputMethodManager) getSystemService(INPUT_METHOD_SERVICE);
@@ -71,12 +60,12 @@ public final class MainActivity extends Activity {
         root.addView(choose, matchWrap());
 
         EditText test = new EditText(this);
-        test.setHint("Campo di prova / Test field");
+        test.setHint(Strings.get(lang, "main_test_hint"));
         test.setSingleLine(false);
         root.addView(test, matchWrap());
 
         EditText password = new EditText(this);
-        password.setHint("Campo password di prova / Password test field");
+        password.setHint(Strings.get(lang, "main_password_hint"));
         password.setInputType(InputType.TYPE_CLASS_TEXT
                 | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         root.addView(password, matchWrap());
@@ -84,6 +73,31 @@ public final class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(root);
         setContentView(scroll);
+    }
+
+    private Strings.Lang resolveLanguage() {
+        String saved = getSharedPreferences(
+                "keyboard_prefs", MODE_PRIVATE)
+                .getString("language", null);
+        long first = 0;
+        long last = 0;
+        try {
+            android.content.pm.PackageInfo info =
+                    getPackageManager().getPackageInfo(
+                            getPackageName(), 0);
+            first = info.firstInstallTime;
+            last = info.lastUpdateTime;
+        } catch (Exception ignored) {
+        }
+        String decided = LanguagePreference.decide(saved, first, last);
+        if (saved == null) {
+            getSharedPreferences("keyboard_prefs", MODE_PRIVATE)
+                    .edit().putString("language", decided).apply();
+        }
+        if ("ITALIAN".equals(decided)) return Strings.Lang.IT;
+        if (decided.startsWith("JAPANESE")) return Strings.Lang.JP;
+        if ("INDONESIAN".equals(decided)) return Strings.Lang.ID;
+        return Strings.Lang.EN;
     }
 
     private LinearLayout.LayoutParams matchWrap() {

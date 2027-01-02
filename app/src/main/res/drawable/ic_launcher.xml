@@ -1,13 +1,15 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
-    <path
-        android:fillColor="#263238"
-        android:pathData="M14,28h80a8,8 0,0 1,8 8v36a8,8 0,0 1,-8 8H14a8,8 0,0 1,-8 -8V36a8,8 0,0 1,8 -8z" />
-    <path
-        android:fillColor="#ECEFF1"
-        android:pathData="M18,40h10v8H18zM34,40h10v8H34zM50,40h10v8H50zM66,40h10v8H66zM82,40h8v8h-8zM18,54h10v8H18zM34,54h10v8H34zM50,54h10v8H50zM66,54h10v8H66zM82,54h8v8h-8zM34,68h40v6H34z" />
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- stylized keyboard -->
+    <path android:fillColor="#5B2EE5"
+        android:pathData="M20,34h68a8,8 0,0 1,8 8v30a8,8 0,0 1,-8 8H20a8,8 0,0 1,-8 -8V42a8,8 0,0 1,8 -8z"/>
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M22,44h9v7h-9zM36,44h9v7h-9zM63,44h9v7h-9zM77,44h9v7h-9zM22,56h9v7h-9zM77,56h9v7h-9zM36,68h36v6H36z"/>
+    <path android:fillColor="#2EE6C8"
+        android:pathData="M36,56h9v7h-9zM63,56h9v7h-9z"/>
+    <!-- CR&P lightning bolt, large for small-size legibility -->
+    <path android:fillColor="#2EE6C8" android:strokeColor="#1B0F33" android:strokeWidth="2"
+        android:pathData="M58,38L44,60h9l-4,16L66,52h-10z"/>
 </vector>
